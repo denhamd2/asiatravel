@@ -96,3 +96,25 @@
   font-size: 12px;
   font-weight: 600;
 }
+
+.price-camera-translation {
+  margin-top: 12px;
+}
+
+.price-camera-translation button:disabled {
+  opacity: 0.55;
+}
+
+.price-camera-translation small {
+  display: block;
+  margin-top: 6px;
+}
+
+.price-camera-translation-result {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid #eff1ea65;
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
