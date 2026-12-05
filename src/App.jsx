@@ -45,6 +45,18 @@ const CURRENCIES = {
       { value: 500000, label: "500k", color: "#2E9AA8" },
     ],
   },
+  PLN: {
+    name: "Polish złoty", sym: "zł", color: "#B31942", per: 1, defRate: 0.22477,
+    rateAsOf: "4 Dec ’26",
+    notes: [
+      { value: 10, label: "10 zł", color: "#6F583E" },
+      { value: 20, label: "20 zł", color: "#79539A" },
+      { value: 50, label: "50 zł", color: "#37679A" },
+      { value: 100, label: "100 zł", color: "#31724E" },
+      { value: 200, label: "200 zł", color: "#92621B" },
+      { value: 500, label: "500 zł", color: "#814B42" },
+    ],
+  },
 };
 const EUR_NOTES = [
   { value: 5, label: "€5", color: "#8E979E" },
@@ -507,7 +519,7 @@ export default function App() {
                   </button>
                 </>
               ) : (
-                <span> · {RATE_AS_OF}</span>
+                <span> · {C.rateAsOf ?? RATE_AS_OF}</span>
               )}
             </span>
           )}
