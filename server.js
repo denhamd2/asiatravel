@@ -19,7 +19,7 @@ const JSON_RULES = `Strings must escape any internal double quotes so the JSON p
 // ---- Gemini call: Google Search grounding on, or strict JSON mode when off ----
 async function callGemini(prompt, { useSearch = true, image, signal } = {}) {
   const models = image
-    ? [...new Set(["gemini-2.5-flash", ...MODEL_CHAIN])]
+    ? ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
     : activeModel ? [activeModel] : MODEL_CHAIN;
   let lastErr;
   for (const model of models) {
@@ -31,12 +31,12 @@ async function callGemini(prompt, { useSearch = true, image, signal } = {}) {
       generationConfig: {
         maxOutputTokens: image ? 1024 : 4000,
         temperature: 0.4,
-        ...(image && model === "gemini-2.5-flash" ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+        ...(image ? { thinkingConfig: { thinkingLevel: "minimal" } } : {}),
         ...(useSearch ? {} : { responseMimeType: "application/json" }),
       },
       ...(useSearch ? { tools: [{ google_search: {} }] } : {}),
     };
-    const requestSignal = image ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : signal;
+    const requestSignal = image ? AbortSignal.any([signal, AbortSignal.timeout(17000)]) : signal;
     let upstream;
     let data;
     try {
