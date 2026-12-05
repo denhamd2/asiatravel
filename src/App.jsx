@@ -1,4 +1,6 @@
-import { useState, useEffect, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useRef } from "react";
+
+const PriceCamera = lazy(() => import("./PriceCamera.jsx"));
 
 // ---- Rate (mid-market, editable in-app) ----
 const RATE_AS_OF = "6 Jul ’26";
@@ -43,6 +45,18 @@ const CURRENCIES = {
       { value: 100000, label: "100k", color: "#3B8A5F" },
       { value: 200000, label: "200k", color: "#B0533A" },
       { value: 500000, label: "500k", color: "#2E9AA8" },
+    ],
+  },
+  PLN: {
+    name: "Polish złoty", sym: "zł", color: "#B31942", per: 1, defRate: 0.22477,
+    rateAsOf: "4 Dec ’26",
+    notes: [
+      { value: 10, label: "10 zł", color: "#6F583E" },
+      { value: 20, label: "20 zł", color: "#79539A" },
+      { value: 50, label: "50 zł", color: "#37679A" },
+      { value: 100, label: "100 zł", color: "#31724E" },
+      { value: 200, label: "200 zł", color: "#92621B" },
+      { value: 500, label: "500 zł", color: "#814B42" },
     ],
   },
 };
@@ -157,6 +171,7 @@ export default function App() {
   const [flip, setFlip] = useState(initial.flip);
   const [rates, setRates] = useState(initial.rates);
   const [amount, setAmount] = useState("");
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [editingRate, setEditingRate] = useState(false);
   const [rateDraft, setRateDraft] = useState("");
   const inputRef = useRef(null);
@@ -507,7 +522,7 @@ export default function App() {
                   </button>
                 </>
               ) : (
-                <span> · {RATE_AS_OF}</span>
+                <span> · {C.rateAsOf ?? RATE_AS_OF}</span>
               )}
             </span>
           )}
@@ -590,6 +605,14 @@ export default function App() {
           </div>
         </div>
 
+        <button
+          type="button"
+          onClick={() => setCameraOpen(true)}
+          style={{ marginTop: 20, width: "100%", padding: "13px 16px", background: "#FDFDFB", border: `1.5px solid ${INK}`, borderRadius: 10, fontSize: 16, fontWeight: 700 }}
+        >
+          Scan a price with the camera
+        </button>
+
         {/* Local tips button */}
         <button
           onClick={openTips}
@@ -603,6 +626,12 @@ export default function App() {
           v16 · Mid-market rate — cards and ATMs add a margin. Tap the rate to update it.
         </p>
       </div>
+
+      {cameraOpen && (
+        <Suspense fallback={<div role="status" style={{ position: "fixed", bottom: 12, padding: 12, background: PAPER }}>Loading camera…</div>}>
+          <PriceCamera currency={cur} ratePerUnit={rate / C.per} onClose={() => setCameraOpen(false)} />
+        </Suspense>
+      )}
 
       {/* ---- Local tips modal ---- */}
       {tipsOpen && (
