@@ -6,10 +6,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 app.use(express.json());
 
-// ---- Gemini model fallback chain: newest first, proven stable as backup ----
-const MODEL_CHAIN = [process.env.GEMINI_MODEL, "gemini-3.5-flash", "gemini-2.5-flash"].filter(
-  Boolean
-);
+const FLASH_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"];
+const MODEL_CHAIN = [process.env.GEMINI_MODEL, ...FLASH_MODELS].filter(Boolean);
 let activeModel = null;
 
 const SHAPE = `{"area":"<neighbourhood, city>","areaLat":0,"areaLng":0,"happyHours":[{"name":"","detail":"","when":"","price":"","lat":0,"lng":0}],"foodDeals":[{"name":"","detail":"","when":"","price":"","lat":0,"lng":0}],"deals":[{"name":"","detail":"","price":"","source":"","url":"","lat":0,"lng":0}],"landmarks":[{"name":"","detail":"","price":"","lat":0,"lng":0}],"photoSpots":[{"name":"","detail":"","lat":0,"lng":0}],"familyPicks":[{"name":"","detail":"","price":"","lat":0,"lng":0}]}`;
@@ -19,8 +17,8 @@ const JSON_RULES = `Strings must escape any internal double quotes so the JSON p
 // ---- Gemini call: Google Search grounding on, or strict JSON mode when off ----
 async function callGemini(prompt, { useSearch = true, image, signal } = {}) {
   const models = image
-    ? ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
-    : activeModel ? [activeModel] : MODEL_CHAIN;
+    ? FLASH_MODELS
+    : [...new Set([activeModel, ...MODEL_CHAIN].filter(Boolean))];
   let lastErr;
   for (const model of models) {
     const body = {
@@ -31,7 +29,7 @@ async function callGemini(prompt, { useSearch = true, image, signal } = {}) {
       generationConfig: {
         maxOutputTokens: image ? 1024 : 4000,
         temperature: 0.4,
-        ...(image ? { thinkingConfig: { thinkingLevel: "minimal" } } : {}),
+        ...(FLASH_MODELS.includes(model) ? { thinkingConfig: { thinkingLevel: "minimal" } } : {}),
         ...(useSearch ? {} : { responseMimeType: "application/json" }),
       },
       ...(useSearch ? { tools: [{ google_search: {} }] } : {}),
@@ -76,7 +74,7 @@ async function callGemini(prompt, { useSearch = true, image, signal } = {}) {
       upstream.status === 404 ||
       upstream.status === 429 ||
       (image && upstream.status >= 500) ||
-      /not found|not supported|quota|rate limit/i.test(msg);
+      /not found|not supported|no longer available|quota|rate limit/i.test(msg);
     if (image) console.warn("Tag translation upstream status", { model, status: upstream.status });
     if (!canFallThrough) throw lastErr;
   }
