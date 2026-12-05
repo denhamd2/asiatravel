@@ -172,7 +172,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     const abort = new AbortController();
     translationRequest.current = abort;
     setTranslation({ pending: true });
-    const timeout = setTimeout(() => abort.abort(), 25000);
+    const timeout = setTimeout(() => abort.abort(), 40000);
     try {
       const canvas = document.createElement("canvas");
       drawGuide(video, canvas, canvas.getContext("2d"), 1100);

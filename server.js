@@ -18,7 +18,9 @@ const JSON_RULES = `Strings must escape any internal double quotes so the JSON p
 
 // ---- Gemini call: Google Search grounding on, or strict JSON mode when off ----
 async function callGemini(prompt, { useSearch = true, image, signal } = {}) {
-  const models = image || !activeModel ? MODEL_CHAIN : [activeModel];
+  const models = image
+    ? [...new Set(["gemini-2.5-flash", ...MODEL_CHAIN])]
+    : activeModel ? [activeModel] : MODEL_CHAIN;
   let lastErr;
   for (const model of models) {
     const body = {
@@ -27,25 +29,36 @@ async function callGemini(prompt, { useSearch = true, image, signal } = {}) {
         parts: image ? [{ text: prompt }, { inlineData: image }] : [{ text: prompt }],
       }],
       generationConfig: {
-        maxOutputTokens: 4000,
+        maxOutputTokens: image ? 1024 : 4000,
         temperature: 0.4,
+        ...(image && model === "gemini-2.5-flash" ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
         ...(useSearch ? {} : { responseMimeType: "application/json" }),
       },
       ...(useSearch ? { tools: [{ google_search: {} }] } : {}),
     };
-    const upstream = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-goog-api-key": process.env.GEMINI_API_KEY,
-        },
-        body: JSON.stringify(body),
-        signal,
-      }
-    );
-    const data = await upstream.json();
+    const requestSignal = image ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : signal;
+    let upstream;
+    let data;
+    try {
+      upstream = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-goog-api-key": process.env.GEMINI_API_KEY,
+          },
+          body: JSON.stringify(body),
+          signal: requestSignal,
+        }
+      );
+      data = await upstream.json();
+    } catch (error) {
+      if (!image || signal.aborted) throw error;
+      lastErr = error;
+      console.warn("Tag translation request failed", { model, reason: error.name });
+      continue;
+    }
     if (upstream.ok) {
       if (!image) activeModel = model;
       const parts =
@@ -62,7 +75,9 @@ async function callGemini(prompt, { useSearch = true, image, signal } = {}) {
     const canFallThrough =
       upstream.status === 404 ||
       upstream.status === 429 ||
+      (image && upstream.status >= 500) ||
       /not found|not supported|quota|rate limit/i.test(msg);
+    if (image) console.warn("Tag translation upstream status", { model, status: upstream.status });
     if (!canFallThrough) throw lastErr;
   }
   throw lastErr || new Error("Gemini call failed.");
@@ -180,7 +195,7 @@ app.post("/api/translate-tag", express.raw({ type: "image/jpeg", limit: "768kb" 
   }
 
   const abort = new AbortController();
-  const timeout = setTimeout(() => abort.abort(), 20000);
+  const timeout = setTimeout(() => abort.abort(), 36000);
   const onClose = () => abort.abort();
   res.once("close", onClose);
   try {
