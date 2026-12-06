@@ -737,18 +737,13 @@ export default function App() {
                 )}
                 {TIP_SECTIONS.map((sec) => {
                   const items = Array.isArray(tips[sec.key]) ? tips[sec.key] : [];
-                  if (tips.meta?.source === "wikipedia" && !items.length) return null;
+                  if (!items.length) return null;
                   return (
                     <div key={sec.key} style={{ marginTop: 18 }}>
                       <div style={{ display: "inline-block", background: sec.color, color: "#fff", borderRadius: 5, padding: "3px 10px", fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, letterSpacing: "0.1em", textTransform: "uppercase", fontWeight: 500, boxShadow: "0 1.5px 0 rgba(0,0,0,0.2)" }}>
                         {sec.label}
                       </div>
-                      {items.length === 0 ? (
-                        <p style={{ margin: "8px 0 0", fontSize: 13, color: MUTED }}>
-                          {sec.menuPrice ? "No nearby menu prices found." : "Nothing solid found right nearby."}
-                        </p>
-                      ) : (
-                        items.map((it, i) => {
+                      {items.map((it, i) => {
                           const priceCurrency = CURRENCIES[it.currency];
                           const menuEur = sec.menuPrice && priceCurrency
                             ? (it.amount * rates[it.currency]) / priceCurrency.per
@@ -776,7 +771,7 @@ export default function App() {
                                     rel="noopener noreferrer"
                                     style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 11, color: EUR_BLUE, textDecoration: "underline", flexShrink: 0 }}
                                   >
-                                    {sec.key === "deals" ? "deal" : "walk"} â
+                                    {sec.key === "deals" ? "deal" : "walk"} ↗
                                   </a>
                                 </div>
                                 {it.detail && (
@@ -837,11 +832,21 @@ export default function App() {
                             )}
                           </div>
                           );
-                        })
-                      )}
+                        })}
                     </div>
                   );
                 })}
+
+                {tips.meta?.source !== "wikipedia" && TIP_SECTIONS.some(({ key }) => !tips[key]?.length) && (
+                  <details style={{ marginTop: 18, color: MUTED, fontSize: 13 }}>
+                    <summary>{tips.meta?.pending ? "Categories still being checked" : "Categories with no results"}</summary>
+                    <ul>
+                      {TIP_SECTIONS.filter(({ key }) => !tips[key]?.length).map(({ key, label }) => (
+                        <li key={key}>{label}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
 
                 <div style={{ marginTop: 18, background: "#FDFDFB", border: `1.5px solid ${INK}`, borderRadius: 10, padding: "12px 14px" }}>
                   <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, letterSpacing: "0.11em", textTransform: "uppercase", color: MUTED }}>
