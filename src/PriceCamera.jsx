@@ -8,6 +8,30 @@ import "./PriceCamera.css";
 const SCAN_BOX = { x: 0.09, y: 0.31, width: 0.82, height: 0.38 };
 const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
 
+function priceSample(canvas, context, region) {
+  const { x, y, width, height } = region;
+  context.drawImage(
+    canvas, x * canvas.width, y * canvas.height, width * canvas.width, height * canvas.height,
+    0, 0, 40, 24
+  );
+  const { data } = context.getImageData(0, 0, 40, 24);
+  const pixels = Float32Array.from({ length: 40 * 24 }, (_, i) =>
+    0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]
+  );
+  const mean = pixels.reduce((sum, pixel) => sum + pixel, 0) / pixels.length;
+  return pixels.map((pixel) => pixel - mean);
+}
+
+function looksLikeSamePrice(previous, current) {
+  let difference = 0;
+  let contrast = 0;
+  for (let i = 0; i < previous.length; i++) {
+    difference += Math.abs(previous[i] - current[i]);
+    contrast += Math.abs(previous[i]);
+  }
+  return contrast > 0 && difference < contrast * 0.60;
+}
+
 function drawGuide(video, canvas, context, maxSize) {
   const width = video.videoWidth * SCAN_BOX.width;
   const height = video.videoHeight * SCAN_BOX.height;
@@ -65,6 +89,7 @@ function readPrice(data, currency) {
         x0: Math.min(...priceWords.map(({ bbox }) => bbox.x0)),
         x1: Math.max(...priceWords.map(({ bbox }) => bbox.x1)),
         y0: Math.min(...priceWords.map(({ bbox }) => bbox.y0)),
+        y1: Math.max(...priceWords.map(({ bbox }) => bbox.y1)),
       } });
     }
   }
@@ -101,11 +126,23 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     const video = videoRef.current;
     const canvas = document.createElement("canvas");
     const context = canvas.getContext("2d", { willReadFrequently: true });
+    const sampleCanvas = document.createElement("canvas");
+    sampleCanvas.width = 40;
+    sampleCanvas.height = 24;
+    const sampleContext = sampleCanvas.getContext("2d", { willReadFrequently: true });
     const abort = new AbortController();
     let stream;
     let worker;
     let timer;
     let stopped = false;
+    let trackedPrice = null;
+    let changedFrames = 0;
+
+    const clearReading = () => {
+      trackedPrice = null;
+      changedFrames = 0;
+      setReading(null);
+    };
 
     const stop = () => {
       stopped = true;
@@ -132,11 +169,30 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
           const { data } = await worker.recognize(canvas, {}, { blocks: true });
           if (stopped) return;
           const found = readPrice(data, currency);
-          setReading(found && !document.hidden ? {
-            value: found.value,
-            x: SCAN_BOX.x + SCAN_BOX.width * (found.box.x0 + found.box.x1) / (2 * canvas.width),
-            y: SCAN_BOX.y + SCAN_BOX.height * found.box.y0 / canvas.height,
-          } : null);
+          if (document.hidden) {
+            clearReading();
+          } else if (found) {
+            const { x0, x1, y0, y1 } = found.box;
+            const left = Math.max(0, (x0 - 8) / canvas.width);
+            const top = Math.max(0, (y0 - 8) / canvas.height);
+            const region = {
+              x: left,
+              y: top,
+              width: Math.min(1, (x1 + 8) / canvas.width) - left,
+              height: Math.min(1, (y1 + 8) / canvas.height) - top,
+            };
+            trackedPrice = { region, sample: priceSample(canvas, sampleContext, region) };
+            changedFrames = 0;
+            setReading({
+              value: found.value,
+              x: SCAN_BOX.x + SCAN_BOX.width * (x0 + x1) / (2 * canvas.width),
+              y: SCAN_BOX.y + SCAN_BOX.height * y0 / canvas.height,
+            });
+          } else if (trackedPrice) {
+            const current = priceSample(canvas, sampleContext, trackedPrice.region);
+            changedFrames = looksLikeSamePrice(trackedPrice.sample, current) ? 0 : changedFrames + 1;
+            if (changedFrames >= 2) clearReading();
+          }
         }
         timer = setTimeout(scan, 300);
       } catch {
@@ -188,7 +244,6 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
       }
     };
 
-    const clearReading = () => setReading(null);
     const stopOnPageHide = () => fail("Camera paused. Try again to resume scanning.");
     document.addEventListener("visibilitychange", clearReading, { signal: abort.signal });
     window.addEventListener("pagehide", stopOnPageHide, { signal: abort.signal });
