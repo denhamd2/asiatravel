@@ -412,11 +412,8 @@ app.post("/api/verify", async (req, res) => {
   const now = localTime || new Date().toString();
   const menus = cleanMenuPrices({ ...draft });
   try {
-    const clean = { ...draft };
+    const clean = { ...menus };
     delete clean.meta;
-    // The menu results already carry item-specific sources from the initial search.
-    // Keep them available while the existing background pass checks local offers.
-    for (const key of MENU_CATEGORIES) delete clean[key];
     const checkPrompt = `You are a fact-checker for a travel app. Today is ${now}. Verify this list of places, offers, and deals near ${clean.area || "the user's location"} using targeted Google searches:
 
 ${JSON.stringify(clean)}
@@ -424,13 +421,21 @@ ${JSON.stringify(clean)}
 Rules:
 - For happyHours, foodDeals, and deals: confirm the offer, times, and prices are current; correct anything wrong, and REMOVE any offer you cannot reasonably confirm from search results.
 - For landmarks, photoSpots, and familyPicks: the bar is existence \u2014 keep the item if the place exists and is roughly as described; only remove it if it appears closed, wrong, or not near the area. Never remove these just because there is no offer to confirm.
+- For chickenWings, draftBeer, and cheeseburgers: independently search for the venue's current dine-in menu and compare the exact branch, item, size, currency and amount to the draft. Remove any entry if the restaurant is closed, the menu is outdated, a delivery listing or search snippet is the only evidence, or the exact price and serving cannot be corroborated. For beer and cheeseburgers, check the full relevant menu section to confirm it is the cheapest qualifying option. Keep confirmed entries as given and use empty arrays for unconfirmed categories.
 - For americanDiners: confirm the restaurant is operating at the listed address, offers sit-down service, and fits the American diner style. Remove unsupported entries.
 - Keep "url", "source", "lat", "lng", "areaLat", and "areaLng" fields as given, correcting coordinates only if clearly wrong.
-- Do not add new items. Keep "detail" max 12 words. ${JSON_RULES}
+- Do not add new items. Keep "detail" max 12 words for non-menu categories. ${JSON_RULES}
 Respond with ONLY the corrected JSON in exactly the same shape \u2014 no commentary.`;
     const verified = await askModel(checkPrompt);
     if (verified && verified.area) {
-      for (const key of MENU_CATEGORIES) verified[key] = menus[key];
+      cleanMenuPrices(verified);
+      for (const key of MENU_CATEGORIES) {
+        verified[key] = menus[key].filter((item) => verified[key].some((checked) =>
+          checked.name === item.name && checked.address === item.address &&
+          checked.menuUrl === item.menuUrl && checked.detail === item.detail &&
+          checked.amount === item.amount && checked.currency === item.currency
+        ));
+      }
       verified.meta = { verified: true, model: activeModel };
       return res.json(verified);
     }

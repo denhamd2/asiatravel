@@ -749,6 +749,10 @@ export default function App() {
                         </p>
                       ) : (
                         items.map((it, i) => {
+                          const priceCurrency = CURRENCIES[it.currency];
+                          const menuEur = sec.menuPrice && priceCurrency
+                            ? (it.amount * rates[it.currency]) / priceCurrency.per
+                            : null;
                           const pi = placeInfo[it.name];
                           const photos = pi && pi.found && Array.isArray(pi.photos) ? pi.photos : [];
                           return (
@@ -784,8 +788,12 @@ export default function App() {
                                 {sec.menuPrice && (
                                   <div style={{ marginTop: 3, fontSize: 12, color: MUTED }}>
                                     <a href={it.menuUrl} target="_blank" rel="noopener noreferrer" style={{ color: EUR_BLUE, fontWeight: 600, textDecoration: "underline" }}>
-                                      {new Intl.NumberFormat("en-IE", { style: "currency", currency: it.currency, currencyDisplay: "code" }).format(it.amount)} · View menu
+                                      {new Intl.NumberFormat("en-IE", { style: "currency", currency: it.currency, currencyDisplay: "code" }).format(it.amount)}
+                                      {menuEur !== null && Number.isFinite(menuEur) && (
+                                        <> · ≈{new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" }).format(menuEur)}</>
+                                      )} · View menu
                                     </a>
+                                    {!tips.meta?.verified && <div>{tips.meta?.pending ? "Checking menu price…" : "Menu price unverified"}</div>}
                                   </div>
                                 )}
                                 {walkMins(it) !== null && (
