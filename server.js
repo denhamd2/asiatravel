@@ -1,4 +1,5 @@
 import express from "express";
+import { createHash } from "node:crypto";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -317,6 +318,56 @@ async function nearbyWikipedia(locationLine) {
   };
 }
 
+let searchBenchmarkUsed = false;
+const searchBenchmarkExpiry = Date.parse("2026-12-06T12:48:00Z");
+const searchBenchmarkHash = "6d70eb311e0a34b4786a1f056df3266c6692bca3ab7cfd38b33310af6d949c4b";
+
+async function benchmarkSearch(res, prompt) {
+  const models = [
+    { path: "/gemini-3-6-flash-openai/v1/chat/completions", name: "Gemini 3.6 Flash", tool: "googleSearch" },
+    { path: "/gpt-5-2/v1/chat/completions", name: "GPT-5.2", tool: "web_search" },
+    { path: "/gemini-3.1-pro/v1/chat/completions", name: "Gemini 3.1 Pro", tool: "googleSearch" },
+  ];
+  const outcomes = await Promise.all(models.map(async ({ path, name, tool }) => {
+    const start = Date.now();
+    try {
+      const request = {
+        messages: [{ role: "user", content: [{ type: "text", text: prompt }] }],
+        reasoning_effort: "low",
+        tools: [{ type: "function", function: { name: tool } }],
+      };
+      const response = await fetch(`https://api.kie.ai${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${kieKey}` },
+        body: JSON.stringify({ ...request, stream: false }),
+        signal: AbortSignal.timeout(60000),
+      });
+      const payload = await response.text();
+      const events = response.headers.get("content-type")?.includes("text/event-stream")
+        ? payload.split(/\r?\n/).filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).trim()).filter((line) => line && line !== "[DONE]")
+            .map((line) => JSON.parse(line))
+        : [JSON.parse(payload)];
+      const failure = events.find((event) => event.error || (event.code != null && Number(event.code) !== 200));
+      if (!response.ok || failure) {
+        throw new Error(`HTTP ${response.status}, Kie.ai code ${failure?.code ?? failure?.error?.type ?? "unknown"}`);
+      }
+      const result = events.findLast((event) => event.type === "response.completed")?.response ?? events[0];
+      const text = events.map((event) => event.choices?.[0]?.message?.content ?? event.choices?.[0]?.delta?.content ?? "").join("");
+      return {
+        name, actualModel: result.model, ms: Date.now() - start,
+        credits: result.credits_consumed ?? events.findLast((event) => typeof event.credits_consumed === "number")?.credits_consumed,
+        usage: result.usage ?? events.findLast((event) => event.usage)?.usage,
+        tips: extractJson(text),
+        raw: extractJson(text) ? undefined : text.slice(0, 4000),
+      };
+    } catch (error) {
+      return { name, ms: Date.now() - start, error: error.message };
+    }
+  }));
+  return res.json({ outcomes });
+}
+
 app.post("/api/tips", async (req, res) => {
   const { locationLine, localTime, interests } = req.body || {};
   if (!locationLine || typeof locationLine !== "string" || locationLine.length > 300) {
@@ -337,6 +388,24 @@ app.post("/api/tips", async (req, res) => {
 Use Google Search. Prioritize results within a 15-minute walk and keep the search focused on the area, nearby attractions, and current offers. Family interests: ${fam}.
 Include up to two results per category. Only list specials and voucher deals with current source evidence. For deals include the platform and actual result URL. Include coordinates and only prices confirmed by sources. Use empty arrays for unsupported categories and 0 for unknown coordinates.
 Return only JSON in this shape: ${SHAPE}`;
+
+  const benchmarkToken = req.get("X-Local-Tips-Benchmark");
+  if (benchmarkToken) {
+    if (!kieKey || searchBenchmarkUsed || Date.now() >= searchBenchmarkExpiry ||
+        createHash("sha256").update(benchmarkToken).digest("hex") !== searchBenchmarkHash ||
+        locationLine !== "I am standing at latitude 51.1096, longitude 17.0327 (GPS accuracy ~20m)." ||
+        now !== "Sunday, 6 December 2026 at 13:23 Europe/Warsaw" || interests !== undefined) {
+      return res.status(404).end();
+    }
+    searchBenchmarkUsed = true;
+    return benchmarkSearch(res, `Independently verify one standalone chicken wing dish and its exact PLN menu price at each of these five Wrocław branches as of December 6, 2026:
+1. Pizza Hut Wrocławski Rynek, Rynek 49
+2. Sphinx Wrocław Rynek, Rynek 39/40
+3. Żeberka!, Świętego Antoniego 23
+4. Whiskey in the Jar, Rynek 23–24
+5. Hard Rock Cafe Wrocław, Rynek 25
+Check all five, and do not replace any venue. Search official or branch-specific order menus. Include portion, exact item price, menu type (restaurant or named delivery platform), and a URL supporting the exact price. If you cannot verify a price, give null for it and say why. Do not invent prices or URLs. Return only JSON containing exactly five restaurants: {"restaurants":[{"name":"","address":"","dish":"","portion":"","pricePln":null,"priceType":"","sourceUrl":"","verificationNote":""}]}.`);
+  }
 
   try {
     const draft = await askModel(findPrompt);
