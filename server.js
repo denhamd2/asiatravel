@@ -15,12 +15,16 @@ const hasModelKey = Boolean(kieKey || process.env.GEMINI_API_KEY);
 const SHAPE = `{"area":"<neighbourhood, city>","areaLat":0,"areaLng":0,"happyHours":[{"name":"","detail":"","when":"","price":"","lat":0,"lng":0}],"foodDeals":[{"name":"","detail":"","when":"","price":"","lat":0,"lng":0}],"deals":[{"name":"","detail":"","price":"","source":"","url":"","lat":0,"lng":0}],"landmarks":[{"name":"","detail":"","price":"","lat":0,"lng":0}],"photoSpots":[{"name":"","detail":"","lat":0,"lng":0}],"familyPicks":[{"name":"","detail":"","price":"","lat":0,"lng":0}]}`;
 
 const JSON_RULES = `Strings must escape any internal double quotes so the JSON parses cleanly.`;
-const MENU_CATEGORIES = ["chickenWings", "draftBeer", "cheeseburgers"];
+const MENU_SEARCHES = {
+  chickenWings: "Find standalone chicken wings at sit-down restaurants. Include piece count or weight if listed. In Poland search for skrzydełka z kurczaka.",
+  draftBeer: "Find the cheapest locally or domestically brewed draft beer at each pub or bar, in a single 500 ml or full pint serving. Include the beer name and exact volume. Exclude bottles, smaller servings and calculated prices. In Poland search for piwo lane 0,5 l karta lub cennik.",
+  cheeseburgers: "Find the cheapest standalone beef cheeseburger at each dine-in restaurant, including burgers listed under other names that contain cheese. Exclude bundles, patty melts and add-on estimates. In Poland search for cheeseburger or burger wołowy cheddar karta menu.",
+};
+const MENU_CATEGORIES = Object.keys(MENU_SEARCHES);
+const MENU_RESULT_LIMIT = 5;
 const MENU_ITEM = { name: "", address: "", detail: "", amount: 0, currency: "", menuUrl: "", lat: 0, lng: 0 };
-const MENU_SHAPE = Object.fromEntries(MENU_CATEGORIES.map((key) => [key, [MENU_ITEM]]));
 const LOCAL_TIPS_SHAPE = JSON.stringify({
   ...JSON.parse(SHAPE),
-  ...MENU_SHAPE,
   americanDiners: [{ name: "", address: "", detail: "", lat: 0, lng: 0 }],
 });
 const ORDERING_HOSTS = /(^|\.)(ubereats\.com|wolt\.com|glovoapp\.com|bolt\.eu|pyszne\.pl|deliveroo\.[a-z.]+|doordash\.com|just-eat\.[a-z.]+)$/i;
@@ -44,7 +48,7 @@ function cleanMenuPrices(tips) {
       .filter((item, index, list) => list.findIndex((other) =>
         other.address.trim().toLowerCase() === item.address.trim().toLowerCase() &&
         other.name.trim().toLowerCase() === item.name.trim().toLowerCase()) === index)
-      .slice(0, 3);
+      .slice(0, MENU_RESULT_LIMIT);
   }
   return tips;
 }
@@ -369,17 +373,24 @@ app.post("/api/tips", async (req, res) => {
   const findPrompt = `Find current local tips for this location: ${locationLine} Local time: ${now}.
 Use Google Search. Prioritize results within a 15-minute walk. If a category is empty, check adjacent neighborhoods within about a 25-minute walk before returning an empty array. Include coordinates so walking distance can be shown. Family interests: ${fam}.
 Include up to two results per category. Only list specials and voucher deals with current source evidence. For deals include the platform and actual result URL. Include coordinates and only prices confirmed by sources. Use empty arrays for unsupported categories and 0 for unknown coordinates.
-For chickenWings, draftBeer, and cheeseburgers, search nearby dine-in venues and give up to three distinct venues per category. Search in the local language as well as English. For Poland use search terms such as skrzydełka z kurczaka, piwo lane 0,5 l cennik, and cheeseburger karta menu. For draftBeer, open drink menus or PDFs and look for the local/domestic beer names and 500 ml prices. Search for current opening status if the source is old or a seasonal promotion. Use the venue's current official menu or branch-specific dine-in menu, never delivery menus, takeaway-only shops, food carts, snippets alone, or price estimates. The exact branch, item and amount must be supported by the linked menuUrl. Omit an entry if any are missing.
-- chickenWings: a standalone portion of chicken wings at a sit-down restaurant. In detail give the menu item and piece count or weight if listed.
-- draftBeer: at each pub or bar, the cheapest locally or domestically brewed draft beer sold there in a single 500 ml serving or full pint. In detail give beer name and exact volume. Exclude bottled beer, half pints, 400 ml, and calculated price equivalents.
-- cheeseburgers: at each dine-in restaurant, the cheapest standalone cheeseburger (a burger with cheese). In detail give menu item name. Exclude fixed meal bundles, patty melts, sandwiches, add-on estimates and burgers without cheese. A side that comes standard with the listed burger is fine.
-For these three sections amount is a JSON number and currency is the local ISO 4217 code. Provide the full street address.
 - americanDiners: up to two nearby, currently operating sit-down American-style diners. Confirm the restaurant describes itself as a diner or has a recognizable American diner format and menu, such as pancakes, breakfast plates, classic burgers, and milkshakes. Exclude generic burger joints, fast-food counters, and takeaway-only venues. Give the street address and a short description of what makes each place diner-style. Leave empty if none are supported by current sources.
 Return only JSON in this shape: ${LOCAL_TIPS_SHAPE}`;
 
+  const menuSearches = MENU_CATEGORIES.map((key) => askModel(
+    `Use Google Search for published dine-in menus near ${locationLine}. Today's local time is ${now}.
+${MENU_SEARCHES[key]}
+Aim for ${MENU_RESULT_LIMIT} distinct venues. Check the nearest area first, then adjacent neighborhoods within roughly a 25-minute walk if necessary. Search in the local language as well as English. Open official menus, PDFs or branch-specific dine-in menus and confirm exact item, portion and price. Exclude delivery listings, takeaway-only shops, stale promotions, snippets alone and estimates. Return fewer results if evidence is missing. Give the full street address, local ISO currency code, numeric amount and direct menu URL. Return only JSON in this shape: ${JSON.stringify({ [key]: [MENU_ITEM] })}`
+  ));
   try {
-    const draft = await askModel(findPrompt);
-    if (draft?.area) cleanMenuPrices(draft);
+    const [general, ...menus] = await Promise.allSettled([askModel(findPrompt), ...menuSearches]);
+    const draft = general.status === "fulfilled" && general.value?.area
+      ? general.value
+      : { area: locationLine };
+    MENU_CATEGORIES.forEach((key, index) => {
+      const result = menus[index];
+      if (result.status === "fulfilled") draft[key] = result.value?.[key];
+    });
+    cleanMenuPrices(draft);
     if (!draft?.area || !["happyHours", "foodDeals", "deals", "landmarks", "photoSpots", "familyPicks", "americanDiners", ...MENU_CATEGORIES]
       .some((key) => Array.isArray(draft[key]) && draft[key].length)) {
       throw new Error("No usable tips were returned.");
