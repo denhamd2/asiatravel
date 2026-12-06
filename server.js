@@ -19,15 +19,17 @@ const JSON_RULES = `Strings must escape any internal double quotes so the JSON p
 async function callKieGemini(prompt, { useSearch, image, signal }) {
   const timeout = AbortSignal.timeout(image ? 30000 : 45000);
   const response = await fetch(
-    "https://api.kie.ai/gemini/v1/models/gemini-3-8-flash:streamGenerateContent",
+    "https://api.kie.ai/gemini-3-8-flash-openai/v1/chat/completions",
     {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${kieKey}` },
       body: JSON.stringify({
-        stream: true,
-        contents: [{ role: "user", parts: image ? [{ text: prompt }, { inlineData: image }] : [{ text: prompt }] }],
-        generationConfig: { thinkingConfig: { thinkingLevel: "minimal" } },
-        ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+        stream: false,
+        messages: [{ role: "user", content: image ? [
+          { type: "text", text: prompt },
+          { type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.data}` } },
+        ] : [{ type: "text", text: prompt }] }],
+        ...(useSearch ? { tools: [{ type: "function", function: { name: "googleSearch" } }] } : {}),
       }),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     }
@@ -43,11 +45,11 @@ async function callKieGemini(prompt, { useSearch, image, signal }) {
     const status = Number(error?.code || error?.error?.code || response.status);
     if ([402, 429].includes(status)) throw new Error("Kie.ai is out of credits or has reached a request limit.");
     if ([401, 403].includes(status)) throw new Error("Kie.ai rejected the configured API key.");
-    throw new Error("Kie.ai couldn’t complete the Gemini request. Try again.");
+    throw new Error(`Kie.ai couldn’t complete the Gemini request (status ${status}). Try again.`);
   }
-  const text = chunks.flatMap((chunk) => chunk.candidates?.[0]?.content?.parts ?? [])
-    .filter((part) => !part.thought)
-    .map((part) => part.text ?? "").join("");
+  const text = chunks.map((chunk) =>
+    chunk.choices?.[0]?.message?.content ?? chunk.choices?.[0]?.delta?.content ?? ""
+  ).join("");
   if (!text.trim()) throw new Error("Kie.ai returned an empty Gemini response.");
   return text;
 }
