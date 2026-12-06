@@ -54,12 +54,36 @@ const currencyMarks = {
   VND: /^(?:vnd(?!\p{L})|[₫đ])/iu,
 };
 
-function frameBox({ x0, y0, x1, y1 }) {
+const overlayFonts = {
+  serif: 'Georgia, "Times New Roman", serif',
+  sans: 'Arial, sans-serif',
+  mono: '"Courier New", monospace',
+};
+
+let overlayMeasure;
+function frameBox({ x0, y0, x1, y1, sizeHeight = y1 - y0 }, text, ratio, typography, maxRight = 1) {
+  const left = SCAN_BOX.x + x0 * SCAN_BOX.width;
+  const width = (x1 - x0) * SCAN_BOX.width;
+  const height = (y1 - y0) * SCAN_BOX.height;
+  const fontFamily = overlayFonts[typography?.family] || overlayFonts.sans;
+  const fontWeight = typography?.weight === "bold" ? 700 : 400;
+  const fontStyle = typography?.italic ? "italic" : "normal";
+  const available = Math.max(width, maxRight - left - 0.015);
+  overlayMeasure ??= document.createElement("canvas").getContext("2d");
+  overlayMeasure.font = `${fontStyle} ${fontWeight} 100px ${fontFamily}`;
+  const metrics = overlayMeasure.measureText(text);
+  const originalSize = sizeHeight * SCAN_BOX.height * 100 / (ratio * 0.72);
+  const fittedSize = available * 9400 / Math.max(1, metrics.width);
   return {
-    left: `${100 * (SCAN_BOX.x + x0 * SCAN_BOX.width)}%`,
+    left: `${100 * left}%`,
     top: `${100 * (SCAN_BOX.y + y0 * SCAN_BOX.height)}%`,
-    minWidth: `${100 * (x1 - x0) * SCAN_BOX.width}%`,
-    minHeight: `${100 * (y1 - y0) * SCAN_BOX.height}%`,
+    minWidth: `${100 * width}%`,
+    maxWidth: `${100 * available}%`,
+    minHeight: `${100 * height}%`,
+    fontFamily,
+    fontWeight,
+    fontStyle,
+    fontSize: `clamp(7px, ${Math.min(originalSize, fittedSize).toFixed(3)}cqw, 54px)`,
   };
 }
 
@@ -385,14 +409,28 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
 
   const englishRows = translation?.english?.split("\n") ?? [];
   const originalRows = translation?.original?.split("\n") ?? [];
-  const translatedRows = (translation?.items ?? englishRows.map((english, index) => ({
+  const translatedItems = translation?.items ?? englishRows.map((english, index) => ({
     english,
     original: originalRows.length === englishRows.length ? originalRows[index] : "",
     box: englishRows.length === 1 ? translation.box : null,
-  }))).flatMap((item) => item.description ? [item, item.description] : [item])
-    .map(({ english, original, box }) => ({
-      english, box: (original && textBox(textLines, original)) || box,
-    }));
+  }));
+  const positionText = (item) => ({
+    ...item, box: (item.original && textBox(textLines, item.original)) || item.box,
+  });
+  const translatedRows = translatedItems.flatMap((item) => {
+    const name = positionText(item);
+    if (!item.description) return [name];
+    const description = positionText(item.description);
+    if (description.box && name.box) {
+      description.box = {
+        ...description.box,
+        sizeHeight: Math.min(description.box.y1 - description.box.y0, (name.box.y1 - name.box.y0) * 0.9),
+      };
+    }
+    return [name, description];
+  });
+  const priceStyles = translatedRows.filter(({ box, priceTypography }) => box && priceTypography);
+  const ratio = aspectRatio ?? 4 / 3;
 
   return (
     <dialog
@@ -428,18 +466,31 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
             width: `${SCAN_BOX.width * 100}%`,
             height: `${SCAN_BOX.height * 100}%`,
           }} />}
-          {readings.map((reading, index) => (
-            <div key={index} className="price-camera-overlay" role="status" style={frameBox(reading.box)}>
-              ≈ {euro.format(reading.value * ratePerUnit)}
-              <small className="price-camera-original">{reading.value.toLocaleString("en-IE")} {currency}</small>
-            </div>
-          ))}
-          {translatedRows.map(({ english, box }, index) => box && (
-            <div key={index} className="price-camera-overlay price-camera-translation-overlay" role="status" lang="en"
-              style={frameBox(box)}>
-              {english}
-            </div>
-          ))}
+          {readings.map((reading, index) => {
+            const price = `≈ ${euro.format(reading.value * ratePerUnit)}`;
+            const styleRow = priceStyles.find(({ box }) =>
+              Math.abs(box.y0 - reading.box.y0) < Math.max(0.035, reading.box.y1 - reading.box.y0)
+            );
+            return (
+              <div key={index} className="price-camera-overlay" role="status"
+                style={frameBox(reading.box, price, ratio, styleRow?.priceTypography || { weight: "bold" })}>
+                {price}
+                <small className="price-camera-original">{reading.value.toLocaleString("en-IE")} {currency}</small>
+              </div>
+            );
+          })}
+          {translatedRows.map(({ english, box, typography }, index) => {
+            if (!box) return null;
+            const priceToRight = readings.find((reading) => reading.box.x0 >= box.x1 &&
+              reading.box.y0 < box.y1 && reading.box.y1 > box.y0);
+            const right = priceToRight ? SCAN_BOX.x + priceToRight.box.x0 * SCAN_BOX.width : 1;
+            return (
+              <div key={index} className="price-camera-overlay price-camera-translation-overlay" role="status" lang="en"
+                style={frameBox(box, english, ratio, typography, right)}>
+                {english}
+              </div>
+            );
+          })}
         </div>
         {error ? (
           <div className="price-camera-error">

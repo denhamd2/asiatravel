@@ -52,6 +52,7 @@
 
 .price-camera-feed {
   position: relative;
+  container-type: inline-size;
   width: 100%;
   max-width: calc(max(200px, 100dvh - 180px) * var(--camera-ratio));
   margin-inline: auto;
@@ -85,8 +86,7 @@
   border-radius: 8px;
   background: #eff1ea;
   color: #1b241f;
-  font-size: clamp(13px, 4vw, 24px);
-  font-weight: 800;
+  line-height: 1.05;
   text-align: center;
   white-space: nowrap;
   box-shadow: 0 2px 6px #0008;
@@ -103,8 +103,8 @@
 
 .price-camera-translation-overlay {
   width: max-content;
-  max-width: min(60%, calc(100% - 6px));
-  font-size: clamp(13px, 3.5vw, 18px);
+  justify-items: start;
+  text-align: left;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
