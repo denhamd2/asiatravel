@@ -376,11 +376,13 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
 
   const englishRows = translation?.english?.split("\n") ?? [];
   const originalRows = translation?.original?.split("\n") ?? [];
-  const translatedRows = englishRows.map((english, index) => {
-    const original = originalRows.length === englishRows.length ? originalRows[index] : "";
-    const fallbackBox = translation.boxes?.[index] || (englishRows.length === 1 ? translation.box : null);
-    return { english, box: (original && textBox(textLines, original)) || fallbackBox };
-  });
+  const translatedRows = (translation?.items ?? englishRows.map((english, index) => ({
+    english,
+    original: originalRows.length === englishRows.length ? originalRows[index] : "",
+    box: englishRows.length === 1 ? translation.box : null,
+  }))).map(({ english, original, box }) => ({
+    english, box: (original && textBox(textLines, original)) || box,
+  }));
 
   return (
     <dialog
