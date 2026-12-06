@@ -1,17 +1,17 @@
 # Pocket FX — SGD ⇄ EUR
 
-A mobile-first currency converter for the Southeast Asia trip. Type SGD, see EUR instantly. Tap banknotes to count cash in your hand. A "Local tips" button uses your GPS (or a typed place) and asks Claude to search the live web for nearby happy hours, food deals, landmarks, and photo spots.
+A mobile-first currency converter for the Southeast Asia trip. Type SGD, see EUR instantly. Tap banknotes to count cash in your hand. A "Local tips" button uses your GPS (or a typed place) to search the live web for nearby happy hours, food deals, landmarks, and photo spots.
 
 ## How it's put together
 
 - **Frontend**: React (Vite) — everything in `src/App.jsx`
-- **Server**: `server.js` serves the built site and calls Gemini for Local tips and tag translation. API keys stay on the server.
+- **Server**: `server.js` serves the built site and uses Gemini for Local tips. Tag translation uses DeepSeek V4.1 Flash through Kie.ai, or Gemini when only the direct Google key is configured. API keys stay on the server.
 
 ## Deploy on Railway
 
 1. In Railway: **New Project → Deploy from GitHub repo** → pick this repo
 2. Once created, open the service → **Variables** → add:
-   - Add `KIE_API_KEY` to use your Kie.ai account for Gemini, or `GEMINI_API_KEY` to use Google directly. If both are set, the app uses Kie.ai.
+   - Add `KIE_API_KEY` to use Kie.ai for Local tips and tag translation, or `GEMINI_API_KEY` to use Google directly. If both are set, the app uses Kie.ai.
 3. **Settings → Networking → Generate Domain** to get your public URL
 4. Open that URL on your phone → Chrome menu → **Add to Home screen**
 
