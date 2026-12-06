@@ -97,24 +97,14 @@
   font-weight: 600;
 }
 
-.price-camera-translation {
-  margin-top: 12px;
-}
-
-.price-camera-translation button:disabled {
-  opacity: 0.55;
-}
-
-.price-camera-translation small {
-  display: block;
-  margin-top: 6px;
-}
-
-.price-camera-translation-result {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid #eff1ea65;
-  border-radius: 8px;
+.price-camera-translation-overlay {
+  left: 50%;
+  transform: translate(-50%, 6px);
+  width: max-content;
+  max-width: 90%;
+  max-height: 27%;
+  overflow: hidden;
+  font-size: clamp(14px, 4vw, 19px);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

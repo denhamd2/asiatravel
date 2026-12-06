@@ -6,6 +6,8 @@ import languagePath from "@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.
 import "./PriceCamera.css";
 
 const SCAN_BOX = { x: 0.09, y: 0.31, width: 0.82, height: 0.38 };
+const FULL_FRAME = { x: 0, y: 0, width: 1, height: 1 };
+const TRANSLATION_INTERVAL = 5000;
 const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
 
 function priceSample(canvas, context, region) {
@@ -22,14 +24,14 @@ function priceSample(canvas, context, region) {
   return pixels.map((pixel) => pixel - mean);
 }
 
-function looksLikeSamePrice(previous, current) {
+function looksLikeSamePrice(previous, current, noiseFloor = 0) {
   let difference = 0;
   let contrast = 0;
   for (let i = 0; i < previous.length; i++) {
     difference += Math.abs(previous[i] - current[i]);
     contrast += Math.abs(previous[i]);
   }
-  return contrast > 0 && difference < contrast * 0.60;
+  return difference < Math.max(contrast * 0.60, noiseFloor * previous.length);
 }
 
 function drawGuide(video, canvas, context, maxSize) {
@@ -108,7 +110,6 @@ function cameraError(error) {
 export default function PriceCamera({ currency, ratePerUnit, onClose }) {
   const dialogRef = useRef(null);
   const videoRef = useRef(null);
-  const translationRequest = useRef(null);
   const [aspectRatio, setAspectRatio] = useState(null);
   const [reading, setReading] = useState(null);
   const [status, setStatus] = useState("Opening camera…");
@@ -137,6 +138,70 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     let stopped = false;
     let trackedPrice = null;
     let changedFrames = 0;
+    let translationRequest;
+    let scene;
+    let submittedScene;
+    let stableFrames = 0;
+    let lastTranslationAt = -Infinity;
+
+    const clearTranslation = () => {
+      translationRequest?.abort();
+      translationRequest = null;
+      scene = null;
+      submittedScene = null;
+      stableFrames = 0;
+      setTranslation(null);
+    };
+
+    const translateScene = async () => {
+      const request = new AbortController();
+      translationRequest = request;
+      lastTranslationAt = performance.now();
+      setTranslation({ pending: true });
+      const timeout = setTimeout(() => request.abort(), 40000);
+      try {
+        const image = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
+        if (request.signal.aborted) return;
+        if (!image) throw new Error("Cannot capture tag");
+        const response = await fetch("/api/translate-tag", {
+          method: "POST",
+          headers: { "Content-Type": "image/jpeg" },
+          body: image,
+          signal: request.signal,
+        });
+        const result = await response.json().catch(() => null);
+        if (translationRequest !== request) return;
+        if (response.ok && result?.english) setTranslation(result);
+        else if (response.status === 422) setTranslation(null);
+        else setTranslation({ error: "Translation unavailable. Price scanning is still active." });
+      } catch {
+        if (translationRequest === request) setTranslation({ error: "Translation unavailable. Price scanning is still active." });
+      } finally {
+        clearTimeout(timeout);
+        if (translationRequest === request) translationRequest = null;
+      }
+    };
+
+    const checkTranslationScene = () => {
+      const current = priceSample(canvas, sampleContext, FULL_FRAME);
+      if (!scene || !looksLikeSamePrice(scene, current, 3)) {
+        scene = current;
+        stableFrames = 1;
+        return;
+      }
+      stableFrames++;
+      if (stableFrames < 3 || (submittedScene && looksLikeSamePrice(submittedScene, current))) return;
+      if (submittedScene) {
+        translationRequest?.abort();
+        translationRequest = null;
+        submittedScene = null;
+        setTranslation(null);
+      }
+      const contrast = current.reduce((sum, pixel) => sum + Math.abs(pixel), 0) / current.length;
+      if (contrast < 8 || performance.now() - lastTranslationAt < TRANSLATION_INTERVAL) return;
+      submittedScene = current;
+      void translateScene();
+    };
 
     const clearReading = () => {
       trackedPrice = null;
@@ -147,8 +212,8 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     const stop = () => {
       stopped = true;
       abort.abort();
-      translationRequest.current?.abort();
-      translationRequest.current = null;
+      translationRequest?.abort();
+      translationRequest = null;
       clearTimeout(timer);
       stream?.getTracks().forEach((track) => track.stop());
       video.srcObject = null;
@@ -159,6 +224,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
       if (stopped) return;
       stop();
       setReading(null);
+      setTranslation(null);
       setError(reason);
     };
 
@@ -166,6 +232,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
       try {
         if (!document.hidden && video.readyState >= 2) {
           drawGuide(video, canvas, context, 640);
+          checkTranslationScene();
           const { data } = await worker.recognize(canvas, {}, { blocks: true });
           if (stopped) return;
           const found = readPrice(data, currency);
@@ -245,7 +312,12 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     };
 
     const stopOnPageHide = () => fail("Camera paused. Try again to resume scanning.");
-    document.addEventListener("visibilitychange", clearReading, { signal: abort.signal });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        clearReading();
+        clearTranslation();
+      }
+    }, { signal: abort.signal });
     window.addEventListener("pagehide", stopOnPageHide, { signal: abort.signal });
     timer = setTimeout(start, 0);
     return stop;
@@ -257,42 +329,6 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     setStatus("Opening camera…");
     setAspectRatio(null);
     setAttempt(attempt + 1);
-  };
-
-  const translateTag = async () => {
-    const video = videoRef.current;
-    if (translationRequest.current || video.readyState < 2) return;
-    const abort = new AbortController();
-    translationRequest.current = abort;
-    setTranslation({ pending: true });
-    const timeout = setTimeout(() => abort.abort(), 40000);
-    try {
-      const canvas = document.createElement("canvas");
-      drawGuide(video, canvas, canvas.getContext("2d"), 1100);
-      const image = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
-      if (abort.signal.aborted) return;
-      if (!image) throw new Error("Couldn’t capture this tag. Try again.");
-      const response = await fetch("/api/translate-tag", {
-        method: "POST",
-        headers: { "Content-Type": "image/jpeg" },
-        body: image,
-        signal: abort.signal,
-      });
-      const result = await response.json().catch(() => null);
-      if (translationRequest.current !== abort) return;
-      if (!response.ok || !result?.english) {
-        setTranslation({ error: result?.error || "Couldn’t translate this tag. Try again." });
-      } else {
-        setTranslation(result);
-      }
-    } catch {
-      if (translationRequest.current === abort) {
-        setTranslation({ error: "Couldn’t translate this tag. Try again." });
-      }
-    } finally {
-      clearTimeout(timeout);
-      if (translationRequest.current === abort) translationRequest.current = null;
-    }
   };
 
   return (
@@ -307,7 +343,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
           <h2 id="camera-title">Camera prices</h2>
           <button type="button" onClick={onClose}>Close camera</button>
         </header>
-        <p>Center a {currency} price to convert it, or center the product name to translate it.</p>
+        <p>Hold a {currency} tag inside the frame for automatic price conversion and English translation.</p>
         <div className="price-camera-feed" style={{
           "--camera-ratio": aspectRatio ?? 4 / 3,
           aspectRatio: aspectRatio ?? "4 / 3",
@@ -336,6 +372,12 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
             ≈ {euro.format(reading.value * ratePerUnit)}
             <small>{reading.value.toLocaleString("en-IE")} {currency}</small>
           </div>}
+          {translation?.english && (
+            <div className="price-camera-overlay price-camera-translation-overlay" role="status" lang="en"
+              style={{ top: `${(SCAN_BOX.y + SCAN_BOX.height) * 100}%` }}>
+              {translation.english}
+            </div>
+          )}
         </div>
         {error ? (
           <div className="price-camera-error">
@@ -345,22 +387,9 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
         ) : (
           <>
             <p role="status">{status || (reading ? "" : "Move closer and keep one price inside the frame.")}</p>
-            {aspectRatio && (
-              <div className="price-camera-translation">
-                <button type="button" onClick={translateTag} disabled={translation?.pending}>
-                  Translate tag to English
-                </button>
-                <small>Sends one image from inside the frame for translation.</small>
-                {translation?.pending && <p role="status">Translating tag…</p>}
-                {translation?.error && <p role="alert">{translation.error}</p>}
-                {translation?.english && (
-                  <div className="price-camera-translation-result" role="status">
-                    <strong lang="en">{translation.english}</strong>
-                    {translation.original !== translation.english && <small>{translation.original}</small>}
-                  </div>
-                )}
-              </div>
-            )}
+            {translation?.pending && <p role="status">Translating tag…</p>}
+            {translation?.error && <p role="status">{translation.error}</p>}
+            <small>Translation sends a cropped image from inside the frame.</small>
           </>
         )}
       </div>
