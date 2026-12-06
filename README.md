@@ -5,26 +5,26 @@ A mobile-first currency converter for the Southeast Asia trip. Type SGD, see EUR
 ## How it's put together
 
 - **Frontend**: React (Vite) — everything in `src/App.jsx`
-- **Server**: `server.js` — a small Express app that serves the built site and handles `/api/tips`, which calls the Anthropic API using a key that stays on the server (never in the browser)
+- **Server**: `server.js` serves the built site and calls Gemini for Local tips and tag translation. API keys stay on the server.
 
 ## Deploy on Railway
 
 1. In Railway: **New Project → Deploy from GitHub repo** → pick this repo
 2. Once created, open the service → **Variables** → add:
-   - `ANTHROPIC_API_KEY` = your key from https://console.anthropic.com (Settings → API Keys)
+   - Add `KIE_API_KEY` to use your Kie.ai account for Gemini, or `GEMINI_API_KEY` to use Google directly. If both are set, the app uses Kie.ai.
 3. **Settings → Networking → Generate Domain** to get your public URL
 4. Open that URL on your phone → Chrome menu → **Add to Home screen**
 
 Railway auto-detects Node, runs `npm install`, `npm run build`, then `npm start`. No other config needed.
 
-> The converter works without the API key — only the Local Tips button needs it.
+> Currency conversion and camera price recognition run without an API key. Local tips and tag translation require one.
 
 ## Run locally (optional)
 
 ```bash
 npm install
 npm run build
-ANTHROPIC_API_KEY=sk-... npm start
+npm start
 # open http://localhost:3000
 ```
 

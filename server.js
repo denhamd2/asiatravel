@@ -9,13 +9,52 @@ app.use(express.json());
 const FLASH_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"];
 const MODEL_CHAIN = [process.env.GEMINI_MODEL, ...FLASH_MODELS].filter(Boolean);
 let activeModel = null;
+const kieKey = process.env.KIE_API_KEY?.trim();
+const hasModelKey = Boolean(kieKey || process.env.GEMINI_API_KEY);
 
 const SHAPE = `{"area":"<neighbourhood, city>","areaLat":0,"areaLng":0,"happyHours":[{"name":"","detail":"","when":"","price":"","lat":0,"lng":0}],"foodDeals":[{"name":"","detail":"","when":"","price":"","lat":0,"lng":0}],"deals":[{"name":"","detail":"","price":"","source":"","url":"","lat":0,"lng":0}],"landmarks":[{"name":"","detail":"","price":"","lat":0,"lng":0}],"photoSpots":[{"name":"","detail":"","lat":0,"lng":0}],"familyPicks":[{"name":"","detail":"","price":"","lat":0,"lng":0}]}`;
 
 const JSON_RULES = `Strings must escape any internal double quotes so the JSON parses cleanly.`;
 
+async function callKieGemini(prompt, { useSearch, image, signal }) {
+  const timeout = AbortSignal.timeout(image ? 30000 : 45000);
+  const response = await fetch(
+    "https://api.kie.ai/gemini/v1/models/gemini-3-8-flash:streamGenerateContent",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${kieKey}` },
+      body: JSON.stringify({
+        stream: true,
+        contents: [{ role: "user", parts: image ? [{ text: prompt }, { inlineData: image }] : [{ text: prompt }] }],
+        generationConfig: { thinkingConfig: { thinkingLevel: "minimal" } },
+        ...(useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+      }),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    }
+  );
+  const payload = await response.text();
+  const chunks = response.headers.get("content-type")?.includes("text/event-stream")
+    ? payload.split(/\r?\n/).filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trim()).filter((line) => line && line !== "[DONE]")
+        .map((line) => JSON.parse(line))
+    : [JSON.parse(payload)];
+  const error = chunks.find((chunk) => chunk.error || (chunk.code != null && Number(chunk.code) !== 200));
+  if (!response.ok || error) {
+    const status = Number(error?.code || error?.error?.code || response.status);
+    if ([402, 429].includes(status)) throw new Error("Kie.ai is out of credits or has reached a request limit.");
+    if ([401, 403].includes(status)) throw new Error("Kie.ai rejected the configured API key.");
+    throw new Error("Kie.ai couldn’t complete the Gemini request. Try again.");
+  }
+  const text = chunks.flatMap((chunk) => chunk.candidates?.[0]?.content?.parts ?? [])
+    .filter((part) => !part.thought)
+    .map((part) => part.text ?? "").join("");
+  if (!text.trim()) throw new Error("Kie.ai returned an empty Gemini response.");
+  return text;
+}
+
 // ---- Gemini call: Google Search grounding on, or strict JSON mode when off ----
 async function callGemini(prompt, { useSearch = true, image, signal } = {}) {
+  if (kieKey) return callKieGemini(prompt, { useSearch, image, signal });
   const models = image
     ? FLASH_MODELS
     : [...new Set([activeModel, ...MODEL_CHAIN].filter(Boolean))];
@@ -188,7 +227,7 @@ app.post("/api/translate-tag", express.raw({ type: "image/jpeg", limit: "768kb" 
       image[image.length - 2] !== 0xff || image[image.length - 1] !== 0xd9) {
     return res.status(400).json({ error: "Couldn’t read this photo. Try scanning the tag again." });
   }
-  if (!process.env.GEMINI_API_KEY) {
+  if (!hasModelKey) {
     return res.status(503).json({ error: "Translation is unavailable on this server." });
   }
 
@@ -226,9 +265,9 @@ app.post("/api/tips", async (req, res) => {
   if (!locationLine || typeof locationLine !== "string" || locationLine.length > 300) {
     return res.status(400).json({ error: "Invalid location." });
   }
-  if (!process.env.GEMINI_API_KEY) {
+  if (!hasModelKey) {
     return res.status(500).json({
-      error: "Server is missing its GEMINI_API_KEY — add it in Railway → Variables.",
+      error: "Server needs KIE_API_KEY or GEMINI_API_KEY in Railway → Variables.",
     });
   }
   const fam =
@@ -290,9 +329,9 @@ app.post("/api/verify", async (req, res) => {
   if (!draft || typeof draft !== "object" || Array.isArray(draft) || !draft.area) {
     return res.status(400).json({ error: "Invalid draft." });
   }
-  if (!process.env.GEMINI_API_KEY) {
+  if (!hasModelKey) {
     return res.status(500).json({
-      error: "Server is missing its GEMINI_API_KEY \u2014 add it in Railway \u2192 Variables.",
+      error: "Server needs KIE_API_KEY or GEMINI_API_KEY in Railway → Variables.",
     });
   }
   const now = localTime || new Date().toString();
