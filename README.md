@@ -5,13 +5,13 @@ A mobile-first currency converter for the Southeast Asia trip. Type SGD, see EUR
 ## How it's put together
 
 - **Frontend**: React (Vite) — everything in `src/App.jsx`
-- **Server**: `server.js` serves the built site and calls Gemini for Local tips and tag translation. API keys stay on the server.
+- **Server**: `server.js` serves the built site and handles Local tips and tag translation. API keys stay on the server.
 
 ## Deploy on Railway
 
 1. In Railway: **New Project → Deploy from GitHub repo** → pick this repo
 2. Once created, open the service → **Variables** → add:
-   - Add `KIE_API_KEY` to use your Kie.ai account for Gemini, or `GEMINI_API_KEY` to use Google directly. If both are set, the app uses Kie.ai.
+   - Add `KIE_API_KEY` to use your Kie.ai account for GPT-5.6 Luna, or `GEMINI_API_KEY` to use Google directly. If both are set, the app uses Kie.ai.
 3. **Settings → Networking → Generate Domain** to get your public URL
 4. Open that URL on your phone → Chrome menu → **Add to Home screen**
 
