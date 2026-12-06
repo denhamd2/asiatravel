@@ -328,7 +328,7 @@ export default function App() {
       if (!r.ok) throw new Error((data && data.error) || "Request failed");
       setTips(data);
       setTipsPhase("done");
-      verifyInBackground(data);
+      if (data.meta?.pending) verifyInBackground(data);
     } catch (e) {
       setTipsError(
         e.name === "AbortError"
@@ -393,9 +393,11 @@ export default function App() {
     if (!tips && tipsPhase !== "locating" && tipsPhase !== "searching") fetchTipsGps();
   };
 
-  const mapsHref = (name) =>
+  const mapsHref = (item) =>
     `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
-      name + (tips && tips.area ? ", " + tips.area : "")
+      tips?.meta?.source === "wikipedia"
+        ? `${item.lat},${item.lng}`
+        : item.name + (tips?.area ? ", " + tips.area : "")
     )}&travelmode=walking`;
 
   const walkMins = (it) => {
@@ -726,8 +728,12 @@ export default function App() {
 
             {tipsPhase === "done" && tips && (
               <div style={{ marginTop: 6 }}>
+                {tips.meta?.source === "wikipedia" && (
+                  <p role="status">Live search is unavailable. Showing nearby places from Wikipedia.</p>
+                )}
                 {TIP_SECTIONS.map((sec) => {
                   const items = Array.isArray(tips[sec.key]) ? tips[sec.key] : [];
+                  if (tips.meta?.source === "wikipedia" && !items.length) return null;
                   return (
                     <div key={sec.key} style={{ marginTop: 18 }}>
                       <div style={{ display: "inline-block", background: sec.color, color: "#fff", borderRadius: 5, padding: "3px 10px", fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, letterSpacing: "0.1em", textTransform: "uppercase", fontWeight: 500, boxShadow: "0 1.5px 0 rgba(0,0,0,0.2)" }}>
@@ -757,7 +763,7 @@ export default function App() {
                                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10 }}>
                                   <div style={{ fontWeight: 700, fontSize: 14.5 }}>{it.name}</div>
                                   <a
-                                    href={sec.key === "deals" ? dealHref(it) : mapsHref(it.name)}
+                                    href={sec.key === "deals" ? dealHref(it) : mapsHref(it)}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 11, color: EUR_BLUE, textDecoration: "underline", flexShrink: 0 }}
@@ -822,14 +828,16 @@ export default function App() {
                   {manualInputBlock}
                 </div>
 
-                {tips.meta && (
+                {tips.meta && tips.meta.source !== "wikipedia" && (
                   <p style={{ marginTop: 16, marginBottom: 0, fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, color: tips.meta.verified ? "#2E7D74" : "#A9761B" }}>
                     {tips.meta.pending ? "⏳ fact-checking in the background…" : tips.meta.verified ? "✓ fact-check pass ran" : "⚠ fact-check pass skipped this run"} · {tips.meta.model}
                   </p>
                 )}
-                <p style={{ marginTop: 6, fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, color: MUTED, lineHeight: 1.6 }}>
-                  Web-sourced — offers change fast, so glance before you order.
-                </p>
+                {tips.meta?.source !== "wikipedia" && (
+                  <p style={{ marginTop: 6, fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, color: MUTED, lineHeight: 1.6 }}>
+                    Web-sourced — offers change fast, so glance before you order.
+                  </p>
+                )}
               </div>
             )}
             </div>

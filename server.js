@@ -17,7 +17,7 @@ const SHAPE = `{"area":"<neighbourhood, city>","areaLat":0,"areaLng":0,"happyHou
 const JSON_RULES = `Strings must escape any internal double quotes so the JSON parses cleanly.`;
 
 async function callKieGemini(prompt, { useSearch, image, signal }) {
-  const timeout = AbortSignal.timeout(image ? 30000 : 45000);
+  const timeout = AbortSignal.timeout(image ? 30000 : 22000);
   const response = await fetch(
     "https://api.kie.ai/gemini-3-8-flash-openai/v1/chat/completions",
     {
@@ -25,6 +25,7 @@ async function callKieGemini(prompt, { useSearch, image, signal }) {
       headers: { "content-type": "application/json", authorization: `Bearer ${kieKey}` },
       body: JSON.stringify({
         stream: false,
+        ...(!image ? { reasoning_effort: "low" } : {}),
         messages: [{ role: "user", content: image ? [
           { type: "text", text: prompt },
           { type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.data}` } },
@@ -262,6 +263,35 @@ app.post("/api/translate-tag", express.raw({ type: "image/jpeg", limit: "768kb" 
   }
 });
 
+// Use nearby article coordinates when the live search provider is unavailable.
+async function nearbyWikipedia(locationLine) {
+  const match = /^I am standing at latitude (-?\d+(?:\.\d+)?), longitude (-?\d+(?:\.\d+)?)/.exec(locationLine);
+  if (!match) return null;
+  const [lat, lng] = match.slice(1).map(Number);
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+
+  const url = new URL("https://en.wikipedia.org/w/api.php");
+  url.search = new URLSearchParams({
+    action: "query", list: "geosearch", gscoord: `${lat}|${lng}`,
+    gsradius: "1000", gslimit: "8", gsnamespace: "0", format: "json",
+  });
+  const reply = await fetch(url, {
+    headers: { "User-Agent": "PocketFX/1.0 (https://github.com/denhamd2/asiatravel)" },
+    signal: AbortSignal.timeout(6000),
+  });
+  if (!reply.ok) return null;
+  const { query } = await reply.json();
+  const landmarks = (query?.geosearch ?? [])
+    .filter((place) => !/^list of /i.test(place.title))
+    .slice(0, 5)
+    .map((place) => ({ name: place.title, lat: place.lat, lng: place.lon }));
+  if (!landmarks.length) return null;
+  return {
+    area: "Near your location", areaLat: lat, areaLng: lng, landmarks,
+    meta: { source: "wikipedia" },
+  };
+}
+
 app.post("/api/tips", async (req, res) => {
   const { locationLine, localTime, interests } = req.body || {};
   if (!locationLine || typeof locationLine !== "string" || locationLine.length > 300) {
@@ -278,50 +308,28 @@ app.post("/api/tips", async (req, res) => {
       : "a travelling family with teenagers";
   const now = localTime || new Date().toString();
 
-  const findPrompt = `You are a sharp hyper-local city guide. ${locationLine} The user's local device time is ${now}.
-
-Step 1: identify the neighbourhood and city for that location.
-Step 2: use Google Search to find, within roughly a 15-minute walk of it:
-- happyHours: bars or restaurants with happy hour deals active now or starting soon today (include times)
-- foodDeals: current food specials, set lunches, or promotions
-- landmarks: famous landmarks or attractions
-- photoSpots: instagrammable viewpoints, streets, or spots
-- familyPicks: nearby things well-suited to this travelling family: ${fam}
-
-Leave "deals" as an empty array — it is filled elsewhere.
-Include each place's approximate "lat" and "lng" in decimal degrees, from search results or your knowledge; use 0 if genuinely unknown. Set "areaLat"/"areaLng" to the coordinates of the identified area.
-Include "price" for any item where search results show a current price — local currency, short (e.g. "S$8 pints", "\u0e3f120", "free entry"). Use "" if no price was seen.
-
-Respond with ONLY valid JSON — no markdown fences, no preamble. Exactly this shape:
-${SHAPE}
-
-At most 3 items per category, "detail" max 12 words, empty arrays where nothing solid is found. ${JSON_RULES} Only include places genuinely close to that location, drawn from your search results — never invented.`;
-
-  const dealsPrompt = `You are a deal hunter. ${locationLine} The user's local device time is ${now}.
-
-Use Google Search to find CURRENT deals near this location on dining, drinking, and local attractions from deal and voucher platforms. Check whichever platforms actually operate in this market — e.g. Groupon, Fave, Klook, KKday, Eatigo, Chope, Pelago, ShopBack — plus any prominent local deal sites your searches surface.
-
-Respond with ONLY valid JSON — no markdown fences, no preamble:
-{"deals":[{"name":"","detail":"","price":"","source":"","url":"","lat":0,"lng":0}]}
-
-Max 4 deals. "detail" max 12 words. "price" short (e.g. "\u0e3f299 for two", "40% off"). "source" is the platform name. "url" must be copied verbatim from a search result, or "" if unsure. Include each venue's approximate "lat"/"lng" in decimal degrees, or 0 if unknown. ${JSON_RULES} Only genuine current deals for places near the location, drawn from search results — never invented. Empty array if none found.`;
+  const findPrompt = `Find current local tips for this location: ${locationLine} Local time: ${now}.
+Use Google Search. Prioritize results within a 15-minute walk and keep the search focused on the area, nearby attractions, and current offers. Family interests: ${fam}.
+Include up to two results per category. Only list specials and voucher deals with current source evidence. For deals include the platform and actual result URL. Include coordinates and only prices confirmed by sources. Use empty arrays for unsupported categories and 0 for unknown coordinates.
+Return only JSON in this shape: ${SHAPE}`;
 
   try {
-    const [findR, dealsR] = await Promise.allSettled([
-      askModel(findPrompt),
-      askModel(dealsPrompt),
-    ]);
-    if (findR.status !== "fulfilled") throw findR.reason;
-    const draft = findR.value;
-    draft.deals =
-      dealsR.status === "fulfilled" && Array.isArray(dealsR.value.deals)
-        ? dealsR.value.deals.slice(0, 4)
-        : [];
-
-    draft.meta = { verified: false, pending: true, model: activeModel };
+    const draft = await askModel(findPrompt);
+    if (!draft?.area || !["happyHours", "foodDeals", "deals", "landmarks", "photoSpots", "familyPicks"]
+      .some((key) => Array.isArray(draft[key]) && draft[key].length)) {
+      throw new Error("No usable tips were returned.");
+    }
+    draft.meta = { verified: false, pending: true, model: kieKey ? "Gemini 3.8 Flash" : activeModel };
     return res.json(draft);
-  } catch (err) {
-    return res.status(500).json({ error: err.message || "Tips lookup failed. Try again." });
+  } catch (error) {
+    try {
+      const nearby = await nearbyWikipedia(locationLine);
+      if (nearby) return res.json(nearby);
+    } catch (fallbackError) {
+      console.warn("Nearby places fallback failed", { reason: fallbackError.name });
+    }
+    console.warn("Tips lookup failed", { reason: error.name });
+    return res.status(503).json({ error: "Local tips couldn’t load right now. Try again in a moment." });
   }
 });
 
