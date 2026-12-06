@@ -1,4 +1,5 @@
 import express from "express";
+import { createHash } from "node:crypto";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -317,6 +318,80 @@ async function nearbyWikipedia(locationLine) {
   };
 }
 
+let searchBenchmarkUsed = false;
+const searchBenchmarkExpiry = Date.parse("2026-12-06T12:26:00Z");
+const searchBenchmarkHash = "2accecbe43f7de5bb37f9aa7261fac712b27c91bcac26c6eb3d2d0fabffed5e3";
+
+async function benchmarkSearch(res, prompt) {
+  const models = [
+    { path: "/gemini-3-8-flash-openai/v1/chat/completions", name: "Gemini 3.8 Flash" },
+    { path: "/codex/v1/responses", model: "gpt-6-1-terra", name: "GPT-6.1 Terra" },
+    { path: "/anthropic/v1/messages", name: "Claude Haiku" },
+  ];
+  const outcomes = await Promise.all(models.map(async ({ path, model, name }) => {
+    const start = Date.now();
+    try {
+      const claude = name === "Claude Haiku";
+      let claudeId;
+      if (claude) {
+        const discovery = await fetch("https://api.kie.ai/anthropic/v1/models", {
+          headers: { authorization: `Bearer ${kieKey}`, "anthropic-version": "2023-06-01" },
+          signal: AbortSignal.timeout(10000),
+        });
+        const available = await discovery.json();
+        claudeId = available.data?.find(({ id }) => /haiku-5-5/.test(id))?.id ??
+          available.data?.find(({ id }) => /haiku/.test(id))?.id;
+        if (!discovery.ok || !claudeId) throw new Error(`No Haiku model available via Kie.ai (HTTP ${discovery.status})`);
+      }
+      const request = claude ? {
+        model: claudeId, max_tokens: 1200, messages: [{ role: "user", content: prompt }],
+        tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 5 }],
+      } : model
+        ? { model, input: prompt, reasoning: { effort: "low" }, tools: [{ type: "web_search" }] }
+        : {
+          messages: [{ role: "user", content: [{ type: "text", text: prompt }] }],
+          reasoning_effort: "low",
+          tools: [{ type: "function", function: { name: "googleSearch" } }],
+        };
+      const response = await fetch(`https://api.kie.ai${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${kieKey}`, ...(claude ? { "anthropic-version": "2023-06-01" } : {}) },
+        body: JSON.stringify({ ...request, stream: false }),
+        signal: AbortSignal.timeout(60000),
+      });
+      const payload = await response.text();
+      const events = response.headers.get("content-type")?.includes("text/event-stream")
+        ? payload.split(/\r?\n/).filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).trim()).filter((line) => line && line !== "[DONE]")
+            .map((line) => JSON.parse(line))
+        : [JSON.parse(payload)];
+      const failure = events.find((event) => event.error || (event.code != null && Number(event.code) !== 200));
+      if (!response.ok || failure) {
+        throw new Error(`HTTP ${response.status}, Kie.ai code ${failure?.code ?? failure?.error?.type ?? "unknown"}`);
+      }
+      const result = events.findLast((event) => event.type === "response.completed")?.response ?? events[0];
+      const parts = (result.output ?? []).filter((item) => item.type === "message")
+        .flatMap((item) => item.content ?? []).filter((part) => part.type === "output_text");
+      const text = claude ? (result.content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n")
+        : model ? parts.map((part) => part.text).join("\n")
+        : events.map((event) => event.choices?.[0]?.message?.content ?? event.choices?.[0]?.delta?.content ?? "").join("");
+      return {
+        name, actualModel: result.model ?? claudeId, ms: Date.now() - start,
+        credits: result.credits_consumed ?? events.findLast((event) => typeof event.credits_consumed === "number")?.credits_consumed,
+        usage: result.usage ?? events.findLast((event) => event.usage)?.usage,
+        claudeSearchBlocks: claude ? (result.content ?? []).filter((part) => part.type === "server_tool_use" || part.type === "web_search_tool_result") : undefined,
+        searchCalls: model ? (result.output ?? []).filter((item) => item.type === "web_search_call").map(({ status, action }) => ({ status, action })) : undefined,
+        citations: [...parts.flatMap((part) => part.annotations ?? []), ...(result.choices?.[0]?.message?.annotations ?? [])],
+        tips: extractJson(text),
+        raw: extractJson(text) ? undefined : text.slice(0, 4000),
+      };
+    } catch (error) {
+      return { name, ms: Date.now() - start, error: error.message };
+    }
+  }));
+  return res.json({ outcomes });
+}
+
 app.post("/api/tips", async (req, res) => {
   const { locationLine, localTime, interests } = req.body || {};
   if (!locationLine || typeof locationLine !== "string" || locationLine.length > 300) {
@@ -337,6 +412,18 @@ app.post("/api/tips", async (req, res) => {
 Use Google Search. Prioritize results within a 15-minute walk and keep the search focused on the area, nearby attractions, and current offers. Family interests: ${fam}.
 Include up to two results per category. Only list specials and voucher deals with current source evidence. For deals include the platform and actual result URL. Include coordinates and only prices confirmed by sources. Use empty arrays for unsupported categories and 0 for unknown coordinates.
 Return only JSON in this shape: ${SHAPE}`;
+
+  const benchmarkToken = req.get("X-Local-Tips-Benchmark");
+  if (benchmarkToken) {
+    if (!kieKey || searchBenchmarkUsed || Date.now() >= searchBenchmarkExpiry ||
+        createHash("sha256").update(benchmarkToken).digest("hex") !== searchBenchmarkHash ||
+        locationLine !== "I am standing at latitude 51.1096, longitude 17.0327 (GPS accuracy ~20m)." ||
+        now !== "Sunday, 6 December 2026 at 13:00 Europe/Warsaw" || interests !== undefined) {
+      return res.status(404).end();
+    }
+    searchBenchmarkUsed = true;
+    return benchmarkSearch(res, `Find current happy-hour drink offers within a 15-minute walk of Rynek, Wrocław (51.1096, 17.0327). It is Sunday 6 December 2026 at 13:00 Europe/Warsaw. Include offers active now or starting later today and label them accordingly. Use live search and prioritize the venue’s current official website or dated venue announcement. Confirm that the venue is open on Sunday and the offer applies today. Do not list ordinary menu prices or offers from different days. Include up to four distinct venues and omit any unsupported offer. For each, include venue name, address, offer, exact opening and closing times of the deal, exact PLN price only if the official source states it, and sourceUrl. Return JSON only: {"happyHours":[{"name":"","address":"","offer":"","when":"","price":"","sourceUrl":""}]}. Empty array if none can be verified.`);
+  }
 
   try {
     const draft = await askModel(findPrompt);
