@@ -18,7 +18,11 @@ const JSON_RULES = `Strings must escape any internal double quotes so the JSON p
 const MENU_CATEGORIES = ["chickenWings", "draftBeer", "cheeseburgers"];
 const MENU_ITEM = { name: "", address: "", detail: "", amount: 0, currency: "", menuUrl: "", lat: 0, lng: 0 };
 const MENU_SHAPE = Object.fromEntries(MENU_CATEGORIES.map((key) => [key, [MENU_ITEM]]));
-const LOCAL_TIPS_SHAPE = JSON.stringify({ ...JSON.parse(SHAPE), ...MENU_SHAPE });
+const LOCAL_TIPS_SHAPE = JSON.stringify({
+  ...JSON.parse(SHAPE),
+  ...MENU_SHAPE,
+  americanDiners: [{ name: "", address: "", detail: "", lat: 0, lng: 0 }],
+});
 const ORDERING_HOSTS = /(^|\.)(ubereats\.com|wolt\.com|glovoapp\.com|bolt\.eu|pyszne\.pl|deliveroo\.[a-z.]+|doordash\.com|just-eat\.[a-z.]+)$/i;
 
 function cleanMenuPrices(tips) {
@@ -369,12 +373,14 @@ For chickenWings, draftBeer, and cheeseburgers, search nearby dine-in venues and
 - chickenWings: a standalone portion of chicken wings at a sit-down restaurant. In detail give the menu item and piece count or weight if listed.
 - draftBeer: at each pub or bar, the cheapest locally or domestically brewed draft beer sold there in a single 500 ml serving or full pint. In detail give beer name and exact volume. Exclude bottled beer, half pints, 400 ml, and calculated price equivalents.
 - cheeseburgers: at each dine-in restaurant, the cheapest standalone cheeseburger (a burger with cheese). In detail give menu item name. Exclude fixed meal bundles, patty melts, sandwiches, add-on estimates and burgers without cheese. A side that comes standard with the listed burger is fine.
-For these three sections amount is a JSON number and currency is the local ISO 4217 code. Provide the full street address. Return only JSON in this shape: ${LOCAL_TIPS_SHAPE}`;
+For these three sections amount is a JSON number and currency is the local ISO 4217 code. Provide the full street address.
+- americanDiners: up to two nearby, currently operating sit-down American-style diners. Confirm the restaurant describes itself as a diner or has a recognizable American diner format and menu, such as pancakes, breakfast plates, classic burgers, and milkshakes. Exclude generic burger joints, fast-food counters, and takeaway-only venues. Give the street address and a short description of what makes each place diner-style. Leave empty if none are supported by current sources.
+Return only JSON in this shape: ${LOCAL_TIPS_SHAPE}`;
 
   try {
     const draft = await askModel(findPrompt);
     if (draft?.area) cleanMenuPrices(draft);
-    if (!draft?.area || !["happyHours", "foodDeals", "deals", "landmarks", "photoSpots", "familyPicks", ...MENU_CATEGORIES]
+    if (!draft?.area || !["happyHours", "foodDeals", "deals", "landmarks", "photoSpots", "familyPicks", "americanDiners", ...MENU_CATEGORIES]
       .some((key) => Array.isArray(draft[key]) && draft[key].length)) {
       throw new Error("No usable tips were returned.");
     }
@@ -418,6 +424,7 @@ ${JSON.stringify(clean)}
 Rules:
 - For happyHours, foodDeals, and deals: confirm the offer, times, and prices are current; correct anything wrong, and REMOVE any offer you cannot reasonably confirm from search results.
 - For landmarks, photoSpots, and familyPicks: the bar is existence \u2014 keep the item if the place exists and is roughly as described; only remove it if it appears closed, wrong, or not near the area. Never remove these just because there is no offer to confirm.
+- For americanDiners: confirm the restaurant is operating at the listed address, offers sit-down service, and fits the American diner style. Remove unsupported entries.
 - Keep "url", "source", "lat", "lng", "areaLat", and "areaLng" fields as given, correcting coordinates only if clearly wrong.
 - Do not add new items. Keep "detail" max 12 words. ${JSON_RULES}
 Respond with ONLY the corrected JSON in exactly the same shape \u2014 no commentary.`;

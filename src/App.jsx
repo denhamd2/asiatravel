@@ -74,6 +74,7 @@ const TIP_SECTIONS = [
   { key: "chickenWings", label: "Chicken wings", color: "#9B452B", menuPrice: true },
   { key: "draftBeer", label: "Local draft beer · pint / 500 ml", color: "#825719", menuPrice: true },
   { key: "cheeseburgers", label: "Cheeseburgers", color: "#52672C", menuPrice: true },
+  { key: "americanDiners", label: "American diners", color: "#964654" },
   { key: "deals", label: "Deals", color: "#B23A6B" },
   { key: "landmarks", label: "Landmarks", color: "#3E6FB4" },
   { key: "photoSpots", label: "Photo spots", color: "#8A63B8" },
@@ -777,9 +778,11 @@ export default function App() {
                                 {it.detail && (
                                   <div style={{ marginTop: 2, fontSize: 13, color: INK, lineHeight: 1.45 }}>{it.detail}</div>
                                 )}
+                                {it.address && (
+                                  <div style={{ marginTop: 3, fontSize: 12, color: MUTED }}>{it.address}</div>
+                                )}
                                 {sec.menuPrice && (
                                   <div style={{ marginTop: 3, fontSize: 12, color: MUTED }}>
-                                    <div>{it.address}</div>
                                     <a href={it.menuUrl} target="_blank" rel="noopener noreferrer" style={{ color: EUR_BLUE, fontWeight: 600, textDecoration: "underline" }}>
                                       {new Intl.NumberFormat("en-IE", { style: "currency", currency: it.currency, currencyDisplay: "code" }).format(it.amount)} · View menu
                                     </a>
