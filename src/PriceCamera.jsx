@@ -5,7 +5,7 @@ import corePath from "tesseract.js-core/tesseract-core-lstm.wasm.js?url";
 import languagePath from "@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url";
 import "./PriceCamera.css";
 
-const SCAN_BOX = { x: 0.09, y: 0.36, width: 0.82, height: 0.28 };
+const SCAN_BOX = { x: 0.09, y: 0.31, width: 0.82, height: 0.38 };
 const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
 
 function drawGuide(video, canvas, context, maxSize) {
@@ -21,18 +21,56 @@ function drawGuide(video, canvas, context, maxSize) {
   );
 }
 
-function readPrice(data) {
-  // A single tag can use either decimal separator and may include grouped thousands.
-  const numbers = data.text.match(/\d{1,3}(?:[ .,'’]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?/g);
-  if (data.confidence < 65 || numbers?.length !== 1) return null;
+const currencyMarks = {
+  PLN: /^(?:pln|z[łl]|zlote)(?!\p{L})/iu,
+  SGD: /^(?:sgd(?!\p{L})|s?\$)/iu,
+  THB: /^(?:thb(?!\p{L})|฿)/iu,
+  VND: /^(?:vnd(?!\p{L})|[₫đ])/iu,
+};
 
-  const normalized = numbers[0]
-    .replace(/[ '’]/g, "")
-    .replace(/[.,](?=\d{3}(?:\D|$))/g, "")
-    .replace(",", ".");
-  const value = Number(normalized);
-  const line = data.blocks?.[0]?.paragraphs?.[0]?.lines?.[0];
-  return value > 0 && line ? { value, box: line.bbox } : null;
+function readPrice(data, currency) {
+  const candidates = [];
+  const lines = (data.blocks ?? []).flatMap((block) =>
+    block.paragraphs.flatMap((paragraph) => paragraph.lines)
+  );
+  const mark = currencyMarks[currency];
+  for (const line of lines) {
+    let offset = 0;
+    const words = line.words.map((word) => {
+      const start = offset;
+      offset += word.text.length + 1;
+      return { ...word, start, end: offset - 1 };
+    });
+    const text = words.map((word) => word.text).join(" ");
+    // Both comma and period are used as decimal and thousands separators on tags.
+    const numbers = text.matchAll(/\d{1,3}(?:[ .,'’]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?/g);
+    for (const match of numbers) {
+      const end = match.index + match[0].length;
+      const priceWords = words.filter((word) => word.start < end && word.end > match.index);
+      if (!priceWords.length || priceWords.some((word) => word.confidence < 55)) continue;
+      const before = text.slice(0, match.index);
+      const after = text.slice(end).trimStart();
+      const hasPrefix = before.trimEnd().match(/(?:^|\s)(?:PLN|SGD|THB|VND|z[łl]|S?\$|฿|[₫đ])$/iu);
+      const marked = mark?.test(after) || (hasPrefix && mark?.test(hasPrefix[0].trim()));
+      if ((!marked && /[\p{L}\d]$/u.test(before)) ||
+          /^(?:%|\/|[€£¥]|(?:kg|g|ml|l|cm|mm|mg|szt|pcs|pack|eur|usd)\b)/i.test(after)) continue;
+      const normalized = match[0]
+        .replace(/[ '’]/g, "")
+        .replace(/[.,](?=\d{3}(?:\D|$))/g, "")
+        .replace(",", ".");
+      const value = Number(normalized);
+      if (!Number.isFinite(value) || value <= 0) continue;
+      const rank = marked ? 2 : normalized.includes(".") ? 1 : 0;
+      candidates.push({ value, rank, box: {
+        x0: Math.min(...priceWords.map(({ bbox }) => bbox.x0)),
+        x1: Math.max(...priceWords.map(({ bbox }) => bbox.x1)),
+        y0: Math.min(...priceWords.map(({ bbox }) => bbox.y0)),
+      } });
+    }
+  }
+  candidates.sort((a, b) => b.rank - a.rank);
+  const [best, next] = candidates;
+  return best && (best.rank !== next?.rank || best.value === next.value) ? best : null;
 }
 
 function cameraError(error) {
@@ -93,7 +131,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
           drawGuide(video, canvas, context, 640);
           const { data } = await worker.recognize(canvas, {}, { blocks: true });
           if (stopped) return;
-          const found = readPrice(data);
+          const found = readPrice(data, currency);
           setReading(found && !document.hidden ? {
             value: found.value,
             x: SCAN_BOX.x + SCAN_BOX.width * (found.box.x0 + found.box.x1) / (2 * canvas.width),
@@ -141,7 +179,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
           return;
         }
         worker = scanner;
-        await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE });
+        await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
         if (stopped) return;
         setStatus("");
         scan();
@@ -156,7 +194,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     window.addEventListener("pagehide", stopOnPageHide, { signal: abort.signal });
     timer = setTimeout(start, 0);
     return stop;
-  }, [attempt]);
+  }, [attempt, currency]);
 
   const retry = () => {
     setError("");
@@ -251,7 +289,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
           </div>
         ) : (
           <>
-            <p role="status">{status || (reading ? "" : "Looking for a price…")}</p>
+            <p role="status">{status || (reading ? "" : "Move closer and keep one price inside the frame.")}</p>
             {aspectRatio && (
               <div className="price-camera-translation">
                 <button type="button" onClick={translateTag} disabled={translation?.pending}>
