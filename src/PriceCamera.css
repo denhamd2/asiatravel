@@ -77,13 +77,15 @@
 
 .price-camera-overlay {
   position: absolute;
-  transform: translate(-50%, calc(-100% - 6px));
-  padding: 6px 12px;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  padding: 1px 4px;
   border: 1px solid #fff;
   border-radius: 8px;
   background: #eff1ea;
   color: #1b241f;
-  font-size: clamp(18px, 6vw, 28px);
+  font-size: clamp(13px, 4vw, 24px);
   font-weight: 800;
   text-align: center;
   white-space: nowrap;
@@ -91,20 +93,18 @@
   pointer-events: none;
 }
 
-.price-camera-overlay small {
-  display: block;
-  font-size: 12px;
-  font-weight: 600;
+.price-camera-original {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .price-camera-translation-overlay {
-  left: 50%;
-  transform: translate(-50%, 6px);
   width: max-content;
-  max-width: 90%;
-  max-height: 27%;
-  overflow: hidden;
-  font-size: clamp(14px, 4vw, 19px);
+  max-width: min(60%, calc(100% - 6px));
+  font-size: clamp(13px, 3.5vw, 18px);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

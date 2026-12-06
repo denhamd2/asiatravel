@@ -54,6 +54,32 @@ const currencyMarks = {
   VND: /^(?:vnd(?!\p{L})|[₫đ])/iu,
 };
 
+function frameBox({ x0, y0, x1, y1 }) {
+  return {
+    left: `${100 * (SCAN_BOX.x + x0 * SCAN_BOX.width)}%`,
+    top: `${100 * (SCAN_BOX.y + y0 * SCAN_BOX.height)}%`,
+    minWidth: `${100 * (x1 - x0) * SCAN_BOX.width}%`,
+    minHeight: `${100 * (y1 - y0) * SCAN_BOX.height}%`,
+  };
+}
+
+function textBox(lines, original) {
+  const tokens = (text) => text.normalize("NFKD").toLowerCase()
+    .replace(/ł/g, "l").replace(/\p{M}/gu, "").match(/\p{L}{2,}/gu) ?? [];
+  const expected = new Set(tokens(original));
+  if (!expected.size) return null;
+  const matching = lines.flatMap(({ words }) => words.filter(({ text }) =>
+    tokens(text).some((word) => expected.has(word))
+  ));
+  if (!matching.length) return null;
+  return {
+    x0: Math.min(...matching.map(({ box }) => box.x0)),
+    y0: Math.min(...matching.map(({ box }) => box.y0)),
+    x1: Math.max(...matching.map(({ box }) => box.x1)),
+    y1: Math.max(...matching.map(({ box }) => box.y1)),
+  };
+}
+
 function readPrice(data, currency) {
   const candidates = [];
   const lines = (data.blocks ?? []).flatMap((block) =>
@@ -116,6 +142,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [translation, setTranslation] = useState(null);
+  const [textLines, setTextLines] = useState([]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -151,6 +178,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
       submittedScene = null;
       stableFrames = 0;
       setTranslation(null);
+      setTextLines([]);
     };
 
     const translateScene = async () => {
@@ -235,6 +263,16 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
           checkTranslationScene();
           const { data } = await worker.recognize(canvas, {}, { blocks: true });
           if (stopped) return;
+          const normalizeBox = ({ x0, y0, x1, y1 }) => ({
+            x0: x0 / canvas.width, y0: y0 / canvas.height,
+            x1: x1 / canvas.width, y1: y1 / canvas.height,
+          });
+          const lines = (data.blocks ?? []).flatMap(({ paragraphs }) =>
+            paragraphs.flatMap(({ lines }) => lines)
+          );
+          if (!document.hidden) setTextLines(lines.map(({ words }) => ({
+            words: words.map(({ bbox, text }) => ({ text, box: normalizeBox(bbox) })),
+          })));
           const found = readPrice(data, currency);
           if (document.hidden) {
             clearReading();
@@ -252,8 +290,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
             changedFrames = 0;
             setReading({
               value: found.value,
-              x: SCAN_BOX.x + SCAN_BOX.width * (x0 + x1) / (2 * canvas.width),
-              y: SCAN_BOX.y + SCAN_BOX.height * y0 / canvas.height,
+              box: normalizeBox(found.box),
             });
           } else if (trackedPrice) {
             const current = priceSample(canvas, sampleContext, trackedPrice.region);
@@ -331,6 +368,8 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     setAttempt(attempt + 1);
   };
 
+  const translationBox = translation?.english && (textBox(textLines, translation.original) || translation.box);
+
   return (
     <dialog
       ref={dialogRef}
@@ -365,16 +404,13 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
             width: `${SCAN_BOX.width * 100}%`,
             height: `${SCAN_BOX.height * 100}%`,
           }} />}
-          {reading && <div className="price-camera-overlay" role="status" style={{
-            left: `${Math.min(78, Math.max(22, reading.x * 100))}%`,
-            top: `${reading.y * 100}%`,
-          }}>
+          {reading && <div className="price-camera-overlay" role="status" style={frameBox(reading.box)}>
             ≈ {euro.format(reading.value * ratePerUnit)}
-            <small>{reading.value.toLocaleString("en-IE")} {currency}</small>
+            <small className="price-camera-original">{reading.value.toLocaleString("en-IE")} {currency}</small>
           </div>}
-          {translation?.english && (
+          {translationBox && (
             <div className="price-camera-overlay price-camera-translation-overlay" role="status" lang="en"
-              style={{ top: `${(SCAN_BOX.y + SCAN_BOX.height) * 100}%` }}>
+              style={frameBox(translationBox)}>
               {translation.english}
             </div>
           )}
@@ -388,6 +424,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
           <>
             <p role="status">{status || (reading ? "" : "Move closer and keep one price inside the frame.")}</p>
             {translation?.pending && <p role="status">Translating tag…</p>}
+            {translation?.english && !translationBox && <p role="status" lang="en">{translation.english}</p>}
             {translation?.error && <p role="status">{translation.error}</p>}
             <small>Translation sends a cropped image from inside the frame.</small>
           </>
