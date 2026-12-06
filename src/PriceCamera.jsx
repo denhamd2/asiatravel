@@ -127,7 +127,16 @@ function readPrices(data, currency) {
     if (best && (best.rank !== next?.rank || best.value === next.value)) prices.push(best);
     else prices.push(...candidates.filter(({ rank }) => rank === 2));
   }
-  return prices;
+  // A repeated price column gives context when OCR drops a unit on a description line.
+  const explicit = prices.filter(({ rank }) => rank > 0);
+  const alignment = 12;
+  const priceColumns = explicit.filter((price) => explicit.some((other) =>
+    other !== price && Math.abs(other.box.x1 - price.box.x1) <= alignment
+  ));
+  if (!priceColumns.length) return prices;
+  return prices.filter(({ rank, box }) => rank > 0 || priceColumns.some((price) =>
+    Math.abs(price.box.x1 - box.x1) <= alignment
+  ));
 }
 
 function cameraError(error) {
@@ -380,9 +389,10 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     english,
     original: originalRows.length === englishRows.length ? originalRows[index] : "",
     box: englishRows.length === 1 ? translation.box : null,
-  }))).map(({ english, original, box }) => ({
-    english, box: (original && textBox(textLines, original)) || box,
-  }));
+  }))).flatMap((item) => item.description ? [item, item.description] : [item])
+    .map(({ english, original, box }) => ({
+      english, box: (original && textBox(textLines, original)) || box,
+    }));
 
   return (
     <dialog
