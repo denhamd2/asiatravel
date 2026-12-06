@@ -68,9 +68,10 @@ function textBox(lines, original) {
     .replace(/ł/g, "l").replace(/\p{M}/gu, "").match(/\p{L}{2,}/gu) ?? [];
   const expected = new Set(tokens(original));
   if (!expected.size) return null;
-  const matching = lines.flatMap(({ words }) => words.filter(({ text }) =>
+  const matches = lines.map(({ words }) => words.filter(({ text }) =>
     tokens(text).some((word) => expected.has(word))
   ));
+  const matching = matches.reduce((best, row) => row.length > best.length ? row : best, []);
   if (!matching.length) return null;
   return {
     x0: Math.min(...matching.map(({ box }) => box.x0)),
@@ -80,13 +81,14 @@ function textBox(lines, original) {
   };
 }
 
-function readPrice(data, currency) {
-  const candidates = [];
+function readPrices(data, currency) {
+  const prices = [];
   const lines = (data.blocks ?? []).flatMap((block) =>
     block.paragraphs.flatMap((paragraph) => paragraph.lines)
   );
   const mark = currencyMarks[currency];
   for (const line of lines) {
+    const candidates = [];
     let offset = 0;
     const words = line.words.map((word) => {
       const start = offset;
@@ -120,10 +122,12 @@ function readPrice(data, currency) {
         y1: Math.max(...priceWords.map(({ bbox }) => bbox.y1)),
       } });
     }
+    candidates.sort((a, b) => b.rank - a.rank);
+    const [best, next] = candidates;
+    if (best && (best.rank !== next?.rank || best.value === next.value)) prices.push(best);
+    else prices.push(...candidates.filter(({ rank }) => rank === 2));
   }
-  candidates.sort((a, b) => b.rank - a.rank);
-  const [best, next] = candidates;
-  return best && (best.rank !== next?.rank || best.value === next.value) ? best : null;
+  return prices;
 }
 
 function cameraError(error) {
@@ -137,7 +141,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
   const dialogRef = useRef(null);
   const videoRef = useRef(null);
   const [aspectRatio, setAspectRatio] = useState(null);
-  const [reading, setReading] = useState(null);
+  const [readings, setReadings] = useState([]);
   const [status, setStatus] = useState("Opening camera…");
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -163,8 +167,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     let worker;
     let timer;
     let stopped = false;
-    let trackedPrice = null;
-    let changedFrames = 0;
+    let trackedPrices = [];
     let translationRequest;
     let scene;
     let submittedScene;
@@ -232,9 +235,8 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     };
 
     const clearReading = () => {
-      trackedPrice = null;
-      changedFrames = 0;
-      setReading(null);
+      trackedPrices = [];
+      setReadings([]);
     };
 
     const stop = () => {
@@ -251,7 +253,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     const fail = (reason) => {
       if (stopped) return;
       stop();
-      setReading(null);
+      setReadings([]);
       setTranslation(null);
       setError(reason);
     };
@@ -273,29 +275,33 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
           if (!document.hidden) setTextLines(lines.map(({ words }) => ({
             words: words.map(({ bbox, text }) => ({ text, box: normalizeBox(bbox) })),
           })));
-          const found = readPrice(data, currency);
+          const prices = readPrices(data, currency);
           if (document.hidden) {
             clearReading();
-          } else if (found) {
-            const { x0, x1, y0, y1 } = found.box;
-            const left = Math.max(0, (x0 - 8) / canvas.width);
-            const top = Math.max(0, (y0 - 8) / canvas.height);
-            const region = {
-              x: left,
-              y: top,
-              width: Math.min(1, (x1 + 8) / canvas.width) - left,
-              height: Math.min(1, (y1 + 8) / canvas.height) - top,
-            };
-            trackedPrice = { region, sample: priceSample(canvas, sampleContext, region) };
-            changedFrames = 0;
-            setReading({
-              value: found.value,
-              box: normalizeBox(found.box),
+          } else {
+            const previousPrices = trackedPrices;
+            trackedPrices = prices.map(({ value, box }) => {
+              const { x0, x1, y0, y1 } = box;
+              const x = Math.max(0, (x0 - 8) / canvas.width);
+              const y = Math.max(0, (y0 - 8) / canvas.height);
+              const region = {
+                x, y,
+                width: Math.min(1, (x1 + 8) / canvas.width) - x,
+                height: Math.min(1, (y1 + 8) / canvas.height) - y,
+              };
+              return { value, box: normalizeBox(box), region, sample: priceSample(canvas, sampleContext, region), missed: 0 };
             });
-          } else if (trackedPrice) {
-            const current = priceSample(canvas, sampleContext, trackedPrice.region);
-            changedFrames = looksLikeSamePrice(trackedPrice.sample, current) ? 0 : changedFrames + 1;
-            if (changedFrames >= 2) clearReading();
+            for (const previous of previousPrices) {
+              const replaced = trackedPrices.some(({ box }) =>
+                box.x0 < previous.box.x1 && box.x1 > previous.box.x0 &&
+                box.y0 < previous.box.y1 && box.y1 > previous.box.y0
+              );
+              if (replaced) continue;
+              const current = priceSample(canvas, sampleContext, previous.region);
+              const missed = looksLikeSamePrice(previous.sample, current) ? 0 : previous.missed + 1;
+              if (missed < 2) trackedPrices.push({ ...previous, missed });
+            }
+            setReadings(trackedPrices);
           }
         }
         timer = setTimeout(scan, 300);
@@ -368,7 +374,13 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     setAttempt(attempt + 1);
   };
 
-  const translationBox = translation?.english && (textBox(textLines, translation.original) || translation.box);
+  const englishRows = translation?.english?.split("\n") ?? [];
+  const originalRows = translation?.original?.split("\n") ?? [];
+  const translatedRows = englishRows.map((english, index) => {
+    const original = originalRows.length === englishRows.length ? originalRows[index] : "";
+    const fallbackBox = translation.boxes?.[index] || (englishRows.length === 1 ? translation.box : null);
+    return { english, box: (original && textBox(textLines, original)) || fallbackBox };
+  });
 
   return (
     <dialog
@@ -382,7 +394,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
           <h2 id="camera-title">Camera prices</h2>
           <button type="button" onClick={onClose}>Close camera</button>
         </header>
-        <p>Hold a {currency} tag inside the frame for automatic price conversion and English translation.</p>
+        <p>Hold a {currency} tag or menu inside the frame for automatic price conversion and English translation.</p>
         <div className="price-camera-feed" style={{
           "--camera-ratio": aspectRatio ?? 4 / 3,
           aspectRatio: aspectRatio ?? "4 / 3",
@@ -404,16 +416,18 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
             width: `${SCAN_BOX.width * 100}%`,
             height: `${SCAN_BOX.height * 100}%`,
           }} />}
-          {reading && <div className="price-camera-overlay" role="status" style={frameBox(reading.box)}>
-            ≈ {euro.format(reading.value * ratePerUnit)}
-            <small className="price-camera-original">{reading.value.toLocaleString("en-IE")} {currency}</small>
-          </div>}
-          {translationBox && (
-            <div className="price-camera-overlay price-camera-translation-overlay" role="status" lang="en"
-              style={frameBox(translationBox)}>
-              {translation.english}
+          {readings.map((reading, index) => (
+            <div key={index} className="price-camera-overlay" role="status" style={frameBox(reading.box)}>
+              ≈ {euro.format(reading.value * ratePerUnit)}
+              <small className="price-camera-original">{reading.value.toLocaleString("en-IE")} {currency}</small>
             </div>
-          )}
+          ))}
+          {translatedRows.map(({ english, box }, index) => box && (
+            <div key={index} className="price-camera-overlay price-camera-translation-overlay" role="status" lang="en"
+              style={frameBox(box)}>
+              {english}
+            </div>
+          ))}
         </div>
         {error ? (
           <div className="price-camera-error">
@@ -422,9 +436,11 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
           </div>
         ) : (
           <>
-            <p role="status">{status || (reading ? "" : "Move closer and keep one price inside the frame.")}</p>
+            <p role="status">{status || (readings.length ? "" : "Move closer and keep the prices inside the frame.")}</p>
             {translation?.pending && <p role="status">Translating tag…</p>}
-            {translation?.english && !translationBox && <p role="status" lang="en">{translation.english}</p>}
+            {translatedRows.map(({ english, box }, index) => !box && (
+              <p key={index} role="status" lang="en">{english}</p>
+            ))}
             {translation?.error && <p role="status">{translation.error}</p>}
             <small>Translation sends a cropped image from inside the frame.</small>
           </>
