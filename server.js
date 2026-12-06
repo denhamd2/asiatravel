@@ -15,9 +15,38 @@ const hasModelKey = Boolean(kieKey || process.env.GEMINI_API_KEY);
 const SHAPE = `{"area":"<neighbourhood, city>","areaLat":0,"areaLng":0,"happyHours":[{"name":"","detail":"","when":"","price":"","lat":0,"lng":0}],"foodDeals":[{"name":"","detail":"","when":"","price":"","lat":0,"lng":0}],"deals":[{"name":"","detail":"","price":"","source":"","url":"","lat":0,"lng":0}],"landmarks":[{"name":"","detail":"","price":"","lat":0,"lng":0}],"photoSpots":[{"name":"","detail":"","lat":0,"lng":0}],"familyPicks":[{"name":"","detail":"","price":"","lat":0,"lng":0}]}`;
 
 const JSON_RULES = `Strings must escape any internal double quotes so the JSON parses cleanly.`;
+const MENU_CATEGORIES = ["chickenWings", "draftBeer", "cheeseburgers"];
+const MENU_ITEM = { name: "", address: "", detail: "", amount: 0, currency: "", menuUrl: "", lat: 0, lng: 0 };
+const MENU_SHAPE = Object.fromEntries(MENU_CATEGORIES.map((key) => [key, [MENU_ITEM]]));
+const LOCAL_TIPS_SHAPE = JSON.stringify({ ...JSON.parse(SHAPE), ...MENU_SHAPE });
+const ORDERING_HOSTS = /(^|\.)(ubereats\.com|wolt\.com|glovoapp\.com|bolt\.eu|pyszne\.pl|deliveroo\.[a-z.]+|doordash\.com|just-eat\.[a-z.]+)$/i;
+
+function cleanMenuPrices(tips) {
+  for (const key of MENU_CATEGORIES) {
+    const items = Array.isArray(tips[key]) ? tips[key] : [];
+    tips[key] = items.filter((item) => {
+      if (!item || !["name", "address", "detail", "menuUrl"].every((field) =>
+        typeof item[field] === "string" && item[field].trim()) ||
+        !Number.isFinite(item.amount) || item.amount <= 0 ||
+        typeof item.currency !== "string" || !/^[A-Z]{3}$/.test(item.currency)) return false;
+      try {
+        const source = new URL(item.menuUrl);
+        return source.protocol === "https:" && !source.username && !source.password &&
+          !ORDERING_HOSTS.test(source.hostname);
+      } catch {
+        return false;
+      }
+    }).sort((a, b) => a.currency.localeCompare(b.currency) || a.amount - b.amount)
+      .filter((item, index, list) => list.findIndex((other) =>
+        other.address.trim().toLowerCase() === item.address.trim().toLowerCase() &&
+        other.name.trim().toLowerCase() === item.name.trim().toLowerCase()) === index)
+      .slice(0, 3);
+  }
+  return tips;
+}
 
 async function callKieGemini(prompt, { useSearch, image, signal }) {
-  const timeout = AbortSignal.timeout(image ? 30000 : 22000);
+  const timeout = AbortSignal.timeout(image ? 30000 : 35000);
   const response = await fetch(
     "https://api.kie.ai/gemini-3-8-flash-openai/v1/chat/completions",
     {
@@ -336,11 +365,16 @@ app.post("/api/tips", async (req, res) => {
   const findPrompt = `Find current local tips for this location: ${locationLine} Local time: ${now}.
 Use Google Search. Prioritize results within a 15-minute walk and keep the search focused on the area, nearby attractions, and current offers. Family interests: ${fam}.
 Include up to two results per category. Only list specials and voucher deals with current source evidence. For deals include the platform and actual result URL. Include coordinates and only prices confirmed by sources. Use empty arrays for unsupported categories and 0 for unknown coordinates.
-Return only JSON in this shape: ${SHAPE}`;
+For chickenWings, draftBeer, and cheeseburgers, search nearby dine-in venues and give up to three distinct venues per category. Use the venue's current official menu or branch-specific dine-in menu, never delivery menus, takeaway-only shops, food carts, snippets alone, or price estimates. The exact branch, item and amount must be supported by the linked menuUrl. Omit an entry if any are missing.
+- chickenWings: a standalone portion of chicken wings at a sit-down restaurant. In detail give the menu item and piece count or weight if listed.
+- draftBeer: at each pub or bar, the cheapest locally or domestically brewed draft beer sold there in a single 500 ml serving or full pint. In detail give beer name and exact volume. Exclude bottled beer, half pints, 400 ml, and calculated price equivalents.
+- cheeseburgers: at each dine-in restaurant, the cheapest standalone cheeseburger (a burger with cheese). In detail give menu item name. Exclude combos, add-on estimates and burgers without cheese.
+For these three sections amount is a JSON number and currency is the local ISO 4217 code. Provide the full street address. Return only JSON in this shape: ${LOCAL_TIPS_SHAPE}`;
 
   try {
     const draft = await askModel(findPrompt);
-    if (!draft?.area || !["happyHours", "foodDeals", "deals", "landmarks", "photoSpots", "familyPicks"]
+    if (draft?.area) cleanMenuPrices(draft);
+    if (!draft?.area || !["happyHours", "foodDeals", "deals", "landmarks", "photoSpots", "familyPicks", ...MENU_CATEGORIES]
       .some((key) => Array.isArray(draft[key]) && draft[key].length)) {
       throw new Error("No usable tips were returned.");
     }
@@ -370,9 +404,13 @@ app.post("/api/verify", async (req, res) => {
     });
   }
   const now = localTime || new Date().toString();
+  const menus = cleanMenuPrices({ ...draft });
   try {
     const clean = { ...draft };
     delete clean.meta;
+    // The menu results already carry item-specific sources from the initial search.
+    // Keep them available while the existing background pass checks local offers.
+    for (const key of MENU_CATEGORIES) delete clean[key];
     const checkPrompt = `You are a fact-checker for a travel app. Today is ${now}. Verify this list of places, offers, and deals near ${clean.area || "the user's location"} using targeted Google searches:
 
 ${JSON.stringify(clean)}
@@ -385,12 +423,13 @@ Rules:
 Respond with ONLY the corrected JSON in exactly the same shape \u2014 no commentary.`;
     const verified = await askModel(checkPrompt);
     if (verified && verified.area) {
+      for (const key of MENU_CATEGORIES) verified[key] = menus[key];
       verified.meta = { verified: true, model: activeModel };
       return res.json(verified);
     }
     throw new Error("bad verify shape");
   } catch (e) {
-    const out = { ...draft, meta: { verified: false, model: activeModel } };
+    const out = { ...menus, meta: { verified: false, model: activeModel } };
     return res.json(out);
   }
 });

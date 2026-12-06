@@ -71,6 +71,9 @@ const EUR_NOTES = [
 const TIP_SECTIONS = [
   { key: "happyHours", label: "Happy hours", color: "#D9822B" },
   { key: "foodDeals", label: "Food deals", color: "#3B8A5F" },
+  { key: "chickenWings", label: "Chicken wings", color: "#9B452B", menuPrice: true },
+  { key: "draftBeer", label: "Local draft beer · pint / 500 ml", color: "#825719", menuPrice: true },
+  { key: "cheeseburgers", label: "Cheeseburgers", color: "#52672C", menuPrice: true },
   { key: "deals", label: "Deals", color: "#B23A6B" },
   { key: "landmarks", label: "Landmarks", color: "#3E6FB4" },
   { key: "photoSpots", label: "Photo spots", color: "#8A63B8" },
@@ -397,7 +400,7 @@ export default function App() {
     `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
       tips?.meta?.source === "wikipedia"
         ? `${item.lat},${item.lng}`
-        : item.name + (tips?.area ? ", " + tips.area : "")
+        : [item.name, item.address || tips?.area].filter(Boolean).join(", ")
     )}&travelmode=walking`;
 
   const walkMins = (it) => {
@@ -741,7 +744,7 @@ export default function App() {
                       </div>
                       {items.length === 0 ? (
                         <p style={{ margin: "8px 0 0", fontSize: 13, color: MUTED }}>
-                          Nothing solid found right nearby.
+                          {sec.menuPrice ? "No nearby menu prices found." : "Nothing solid found right nearby."}
                         </p>
                       ) : (
                         items.map((it, i) => {
@@ -773,6 +776,14 @@ export default function App() {
                                 </div>
                                 {it.detail && (
                                   <div style={{ marginTop: 2, fontSize: 13, color: INK, lineHeight: 1.45 }}>{it.detail}</div>
+                                )}
+                                {sec.menuPrice && (
+                                  <div style={{ marginTop: 3, fontSize: 12, color: MUTED }}>
+                                    <div>{it.address}</div>
+                                    <a href={it.menuUrl} target="_blank" rel="noopener noreferrer" style={{ color: EUR_BLUE, fontWeight: 600, textDecoration: "underline" }}>
+                                      {new Intl.NumberFormat("en-IE", { style: "currency", currency: it.currency, currencyDisplay: "code" }).format(it.amount)} · View menu
+                                    </a>
+                                  </div>
                                 )}
                                 {walkMins(it) !== null && (
                                   <div style={{ marginTop: 3, fontFamily: "'IBM Plex Mono', monospace", fontSize: 11, color: MUTED }}>
