@@ -24,14 +24,14 @@ function priceSample(canvas, context, region) {
   return pixels.map((pixel) => pixel - mean);
 }
 
-function looksLikeSamePrice(previous, current, noiseFloor = 0) {
+function looksLikeSamePrice(previous, current, noiseFloor = 0, tolerance = 0.60) {
   let difference = 0;
   let contrast = 0;
   for (let i = 0; i < previous.length; i++) {
     difference += Math.abs(previous[i] - current[i]);
     contrast += Math.abs(previous[i]);
   }
-  return difference < Math.max(contrast * 0.60, noiseFloor * previous.length);
+  return difference < Math.max(contrast * tolerance, noiseFloor * previous.length);
 }
 
 function drawGuide(video, canvas, context, maxSize) {
@@ -144,7 +144,7 @@ function readPrices(data, currency) {
         .replace(",", ".");
       const value = Number(normalized);
       if (!Number.isFinite(value) || value <= 0) continue;
-      const rank = marked ? 2 : normalized.includes(".") ? 1 : 0;
+      const rank = marked || ticketPrice ? 2 : normalized.includes(".") ? 1 : 0;
       candidates.push({ value, rank, box: {
         x0: Math.min(...priceWords.map(({ bbox }) => bbox.x0)),
         x1: Math.max(...priceWords.map(({ bbox }) => bbox.x1)),
@@ -163,10 +163,12 @@ function readPrices(data, currency) {
   const priceColumns = explicit.filter((price) => explicit.some((other) =>
     other !== price && Math.abs(other.box.x1 - price.box.x1) <= alignment
   ));
-  if (!priceColumns.length) return prices;
-  return prices.filter(({ rank, box }) => rank > 0 || priceColumns.some((price) =>
-    Math.abs(price.box.x1 - box.x1) <= alignment
-  ));
+  const singleNumber = prices.length === 1 && !lines.some((line) =>
+    line.words.some(({ text }) => /\p{L}{2,}/u.test(text))
+  );
+  return prices.filter(({ rank, box }) => rank > 0 || singleNumber ||
+    priceColumns.some((price) => Math.abs(price.box.x1 - box.x1) <= alignment)
+  );
 }
 
 function cameraError(error) {
@@ -211,6 +213,8 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     let scene;
     let submittedScene;
     let stableFrames = 0;
+    let translationAttempts = 0;
+    let needsRetry = false;
     let lastTranslationAt = -Infinity;
 
     const clearTranslation = () => {
@@ -219,6 +223,8 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
       scene = null;
       submittedScene = null;
       stableFrames = 0;
+      translationAttempts = 0;
+      needsRetry = false;
       setTranslation(null);
       setTextLines([]);
     };
@@ -227,6 +233,8 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
       const request = new AbortController();
       translationRequest = request;
       lastTranslationAt = performance.now();
+      translationAttempts++;
+      needsRetry = false;
       setTranslation({ pending: true });
       const timeout = setTimeout(() => request.abort(), 40000);
       try {
@@ -244,10 +252,17 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
         const result = await response.json().catch(() => null);
         if (translationRequest !== request) return;
         if (response.ok && result?.english) setTranslation(result);
-        else if (response.status === 422) setTranslation(null);
-        else setTranslation({ error: "Translation unavailable. Price scanning is still active." });
+        else {
+          needsRetry = translationAttempts < 2;
+          setTranslation({ error: response.status === 422
+            ? "No readable text yet. Move closer and avoid reflections."
+            : "Translation unavailable. Price scanning is still active." });
+        }
       } catch {
-        if (translationRequest === request) setTranslation({ error: "Translation unavailable. Price scanning is still active." });
+        if (translationRequest === request) {
+          needsRetry = translationAttempts < 2;
+          setTranslation({ error: "Translation unavailable. Price scanning is still active." });
+        }
       } finally {
         clearTimeout(timeout);
         if (translationRequest === request) translationRequest = null;
@@ -256,21 +271,25 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
 
     const checkTranslationScene = () => {
       const current = priceSample(canvas, sampleContext, FULL_FRAME);
-      if (!scene || !looksLikeSamePrice(scene, current, 3)) {
+      if (!scene || !looksLikeSamePrice(scene, current, 4, 0.78)) {
         scene = current;
         stableFrames = 1;
         return;
       }
       stableFrames++;
-      if (stableFrames < 3 || (submittedScene && looksLikeSamePrice(submittedScene, current))) return;
-      if (submittedScene) {
+      if (stableFrames < 2) return;
+      const sameSubmission = submittedScene && looksLikeSamePrice(submittedScene, current, 4, 0.78);
+      if (sameSubmission && !needsRetry) return;
+      if (submittedScene && !sameSubmission) {
         translationRequest?.abort();
         translationRequest = null;
         submittedScene = null;
+        translationAttempts = 0;
+        needsRetry = false;
         setTranslation(null);
       }
       const contrast = current.reduce((sum, pixel) => sum + Math.abs(pixel), 0) / current.length;
-      if (contrast < 8 || performance.now() - lastTranslationAt < TRANSLATION_INTERVAL) return;
+      if (contrast < 5 || performance.now() - lastTranslationAt < TRANSLATION_INTERVAL) return;
       submittedScene = current;
       void translateScene();
     };
@@ -509,6 +528,11 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
               </div>
             );
           })}
+          {translatedRows.some(({ box }) => !box) && (
+            <div className="price-camera-unplaced" role="status" lang="en" aria-label="Translation without a text position">
+              {translatedRows.filter(({ box }) => !box).map(({ english }, index) => <div key={index}>{english}</div>)}
+            </div>
+          )}
         </div>
         {error ? (
           <div className="price-camera-error">
@@ -519,9 +543,6 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
           <>
             <p role="status">{status || (readings.length ? "" : "Move closer and keep the prices inside the frame.")}</p>
             {translation?.pending && <p role="status">Translating tag…</p>}
-            {translatedRows.map(({ english, box }, index) => !box && (
-              <p key={index} role="status" lang="en">{english}</p>
-            ))}
             {translation?.error && <p role="status">{translation.error}</p>}
             <small>Translation sends a cropped image from inside the frame.</small>
           </>

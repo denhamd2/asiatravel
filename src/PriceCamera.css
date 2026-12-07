@@ -108,3 +108,16 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.price-camera-unplaced {
+  position: absolute;
+  inset: auto 5% 4%;
+  max-height: 36%;
+  overflow: auto;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #eff1ea;
+  color: #1b241f;
+  font: 400 clamp(11px, 3cqw, 16px)/1.2 Arial, sans-serif;
+  white-space: pre-wrap;
+}
