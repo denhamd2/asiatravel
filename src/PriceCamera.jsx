@@ -428,14 +428,24 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
   const translatedRows = translatedItems.flatMap((item) => {
     const name = positionText(item);
     if (!item.description) return [name];
-    const description = positionText(item.description);
-    if (description.box && name.box) {
-      description.box = {
-        ...description.box,
-        sizeHeight: Math.min(description.box.y1 - description.box.y0, (name.box.y1 - name.box.y0) * 0.9),
-      };
-    }
-    return [name, description];
+    const originalLines = item.description.original.split("\n");
+    const englishLines = item.description.english.split("\n");
+    const sections = originalLines.length > 1 && originalLines.length === englishLines.length
+      ? originalLines.map((original, index) => ({
+        original, english: englishLines[index], typography: item.description.typography,
+      }))
+      : [item.description];
+    const descriptions = sections.map((section) => {
+      const description = positionText(section);
+      if (description.box && name.box) {
+        description.box = {
+          ...description.box,
+          sizeHeight: Math.min(description.box.y1 - description.box.y0, (name.box.y1 - name.box.y0) * 0.9),
+        };
+      }
+      return description;
+    });
+    return [name, ...descriptions];
   });
   const priceStyles = translatedRows.filter(({ box, priceTypography }) => box && priceTypography);
   const ratio = aspectRatio ?? 4 / 3;

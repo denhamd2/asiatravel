@@ -325,7 +325,9 @@ app.post("/api/translate-tag", express.raw({ type: "image/jpeg", limit: "768kb" 
       const items = result.items.filter(validText).slice(0, 30).map((item) => {
         const name = { ...cleanItem(item), priceTypography: normalizeTypography(item.priceTypography) };
         const description = validText(item.description) ? cleanItem(item.description) : null;
-        return description?.original && description.english ? { ...name, description } : name;
+        return description?.original && description.english &&
+          description.original !== name.original && description.english !== name.english
+          ? { ...name, description } : name;
       }).filter(({ original, english }) => original && english);
       if (items.length) return res.json({
         items,
