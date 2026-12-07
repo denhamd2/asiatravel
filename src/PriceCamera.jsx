@@ -5,7 +5,7 @@ import corePath from "tesseract.js-core/tesseract-core-lstm.wasm.js?url";
 import languagePath from "@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url";
 import "./PriceCamera.css";
 
-const SCAN_BOX = { x: 0.09, y: 0.31, width: 0.82, height: 0.38 };
+const SCAN_BOX = { x: 0.04, y: 0.10, width: 0.92, height: 0.80 };
 const FULL_FRAME = { x: 0, y: 0, width: 1, height: 1 };
 const TRANSLATION_INTERVAL = 5000;
 const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
@@ -48,7 +48,7 @@ function drawGuide(video, canvas, context, maxSize) {
 }
 
 const currencyMarks = {
-  PLN: /^(?:pln|z[łl]|zlote)(?!\p{L})/iu,
+  PLN: /^(?:pln|z[łlt1]|zlote)(?!\p{L})/iu,
   SGD: /^(?:sgd(?!\p{L})|s?\$)/iu,
   THB: /^(?:thb(?!\p{L})|฿)/iu,
   VND: /^(?:vnd(?!\p{L})|[₫đ])/iu,
@@ -127,11 +127,17 @@ function readPrices(data, currency) {
       const priceWords = words.filter((word) => word.start < end && word.end > match.index);
       if (!priceWords.length || priceWords.some((word) => word.confidence < 55)) continue;
       const before = text.slice(0, match.index);
-      const after = text.slice(end).trimStart();
-      const hasPrefix = before.trimEnd().match(/(?:^|\s)(?:PLN|SGD|THB|VND|z[łl]|S?\$|฿|[₫đ])$/iu);
+      const trailing = text.slice(end);
+      const after = trailing.trimStart();
+      const hasPrefix = before.trimEnd().match(/(?:^|\s)(?:PLN|SGD|THB|VND|z[łlt1]|S?\$|฿|[₫đ])$/iu);
       const marked = mark?.test(after) || (hasPrefix && mark?.test(hasPrefix[0].trim()));
-      if ((!marked && /[\p{L}\d]$/u.test(before)) ||
-          /^(?:%|\/|[€£¥]|(?:kg|g|ml|l|cm|mm|mg|szt|pcs|pack|eur|usd)\b)/i.test(after)) continue;
+      const scheduleLine = /\b(?:godz(?:ina)?|premiera|listopad|grudzie[nń]|stycze[nń]|lutego)\b|\d\s*[:/]\s*\d|\d{1,2}\s*\.\s*\d{1,2}\s*\.\s*\d/i.test(text);
+      const ticketPrice = currency === "PLN" && /\b(?:bilet\p{L}*|normalny|ulgowy|wstęp)\b/iu.test(before) &&
+        /^(?:z[łlt1i]?)?\s*$/iu.test(after);
+      if ((!marked && (scheduleLine || /[\p{L}\d]$/u.test(before) ||
+          /[.:/-]\s*$/.test(before) || /^[.:/-]/.test(after) ||
+          (/\p{L}/u.test(text) && !ticketPrice && !/[.,]\d{2}$/.test(match[0])))) ||
+          /^(?:%|[€£¥]|(?:kg|g|ml|l|cm|mm|mg|szt|pcs|pack|eur|usd)\b)/i.test(after)) continue;
       const normalized = match[0]
         .replace(/[ '’]/g, "")
         .replace(/[.,](?=\d{3}(?:\D|$))/g, "")
@@ -224,7 +230,9 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
       setTranslation({ pending: true });
       const timeout = setTimeout(() => request.abort(), 40000);
       try {
-        const image = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
+        const capture = document.createElement("canvas");
+        drawGuide(video, capture, capture.getContext("2d"), 1200);
+        const image = await new Promise((resolve) => capture.toBlob(resolve, "image/jpeg", 0.88));
         if (request.signal.aborted) return;
         if (!image) throw new Error("Cannot capture tag");
         const response = await fetch("/api/translate-tag", {
@@ -294,7 +302,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
     const scan = async () => {
       try {
         if (!document.hidden && video.readyState >= 2) {
-          drawGuide(video, canvas, context, 640);
+          drawGuide(video, canvas, context, 960);
           checkTranslationScene();
           const { data } = await worker.recognize(canvas, {}, { blocks: true });
           if (stopped) return;
@@ -444,7 +452,7 @@ export default function PriceCamera({ currency, ratePerUnit, onClose }) {
           <h2 id="camera-title">Camera prices</h2>
           <button type="button" onClick={onClose}>Close camera</button>
         </header>
-        <p>Hold a {currency} tag or menu inside the frame for automatic price conversion and English translation.</p>
+        <p>Hold printed text and {currency} prices inside the frame for automatic translation and conversion.</p>
         <div className="price-camera-feed" style={{
           "--camera-ratio": aspectRatio ?? 4 / 3,
           aspectRatio: aspectRatio ?? "4 / 3",
